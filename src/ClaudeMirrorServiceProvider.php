@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Refatbd\LaravelClaudeMirror;
 
 use Illuminate\Support\ServiceProvider;
+use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTokenPoolInterface;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
+use Refatbd\LaravelClaudeMirror\Services\ClaudeClient;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeTokenInputParser;
+use Refatbd\LaravelClaudeMirror\Services\ClaudeTokenPoolManager;
 use Refatbd\LaravelClaudeMirror\Services\DynamicConfigService;
 use Refatbd\LaravelClaudeMirror\Services\FailureTracker;
 use Refatbd\LaravelClaudeMirror\Services\MirrorCache;
@@ -36,6 +39,17 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
                 ? $app->make(SidecarTransport::class)
                 : $app->make(GuzzleTransport::class);
         });
+
+        $this->app->bind(ClaudeClient::class, fn ($app) => new ClaudeClient(
+            $app->make(ClaudeTransportInterface::class)
+        ));
+
+        $this->app->singleton(ClaudeTokenPoolManager::class, fn ($app) => new ClaudeTokenPoolManager(
+            $app->make(ClaudeTokenInputParser::class),
+            $app->make(FailureTracker::class),
+            $app->make(MirrorCache::class)
+        ));
+        $this->app->singleton(ClaudeTokenPoolInterface::class, fn ($app) => $app->make(ClaudeTokenPoolManager::class));
     }
 
     public function boot(): void
