@@ -7,9 +7,12 @@ namespace Refatbd\LaravelClaudeMirror;
 use Illuminate\Support\ServiceProvider;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTokenPoolInterface;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
+use Refatbd\LaravelClaudeMirror\Services\ClaudeBrowserPatchManager;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeClient;
+use Refatbd\LaravelClaudeMirror\Services\ClaudeStreamObserver;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeTokenInputParser;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeTokenPoolManager;
+use Refatbd\LaravelClaudeMirror\Services\ClaudeUrlRewriter;
 use Refatbd\LaravelClaudeMirror\Services\DynamicConfigService;
 use Refatbd\LaravelClaudeMirror\Services\FailureTracker;
 use Refatbd\LaravelClaudeMirror\Services\MirrorCache;
@@ -50,6 +53,12 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
             $app->make(MirrorCache::class)
         ));
         $this->app->singleton(ClaudeTokenPoolInterface::class, fn ($app) => $app->make(ClaudeTokenPoolManager::class));
+        $this->app->singleton(ClaudeUrlRewriter::class, fn () => new ClaudeUrlRewriter());
+        $this->app->singleton(ClaudeBrowserPatchManager::class, fn ($app) => new ClaudeBrowserPatchManager(
+            $app->make(ClaudeUrlRewriter::class)
+        ));
+        // Bind non-singleton so persistent Octane/FrankenPHP workers never reuse SSE state across requests.
+        $this->app->bind(ClaudeStreamObserver::class, fn () => new ClaudeStreamObserver());
     }
 
     public function boot(): void

@@ -1,0 +1,50 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Refatbd\LaravelClaudeMirror\Tests\Unit;
+
+use Refatbd\LaravelClaudeMirror\Services\ClaudeUrlRewriter;
+use Refatbd\LaravelClaudeMirror\Tests\TestCase;
+
+class ClaudeUrlRewriterTest extends TestCase
+{
+    public function test_rewrites_claude_ai_and_artifact_urls_in_subpath_mode(): void
+    {
+        $rewriter = new ClaudeUrlRewriter();
+        $input = '{"api":"https://claude.ai/api/organizations","ws":"wss://claude.ai/ws/1","escaped":"https:\\/\\/claude.ai\\/new","uc":"https://www.claudeusercontent.com/assets/app.js","frame":"https://abc-123.frame.claudeusercontent.com/code/artifact/1"}';
+
+        $output = $rewriter->rewriteText($input, 'http://127.0.0.1:8000', 'application/json', '', 'subpath');
+
+        $this->assertStringContainsString('http://127.0.0.1:8000/api/organizations', $output);
+        $this->assertStringContainsString('ws://127.0.0.1:8000/ws/1', $output);
+        $this->assertStringContainsString('http:\\/\\/127.0.0.1:8000\\/new', $output);
+        $this->assertStringContainsString('http://127.0.0.1:8000/__claude_usercontent/assets/app.js', $output);
+        $this->assertStringContainsString('http://127.0.0.1:8000/__claude_frame/abc-123/code/artifact/1', $output);
+    }
+
+    public function test_rewrites_artifact_urls_in_subdomain_mode_and_applies_base_path(): void
+    {
+        config()->set('claude-mirror.artifacts.usercontent_domain', 'usercontent.example.com');
+        config()->set('claude-mirror.artifacts.frame_domain', 'frame.example.com');
+
+        $rewriter = new ClaudeUrlRewriter();
+        $input = '<a href="https://claude.ai/new">New</a><iframe src="https://www.claudeusercontent.com/v1"></iframe><iframe src="https://art99.frame.claudeusercontent.com/index.html"></iframe><script src="https://claude.ai/api/bootstrap"></script>';
+
+        $output = $rewriter->rewriteText($input, 'https://app.example.com', 'text/html', '/w/claude', 'subdomain');
+
+        $this->assertStringContainsString('href="https://app.example.com/w/claude/new"', $output);
+        $this->assertStringContainsString('src="https://usercontent.example.com/v1"', $output);
+        $this->assertStringContainsString('src="https://art99.frame.example.com/index.html"', $output);
+        $this->assertStringContainsString('src="https://app.example.com/api/bootstrap"', $output);
+    }
+
+    public function test_scrubs_accidental_session_keys_from_rewritten_payloads(): void
+    {
+        $rewriter = new ClaudeUrlRewriter();
+        $output = $rewriter->rewriteText('{"token":"sk-ant-sid01-leak999_ABC"}', 'http://127.0.0.1:8000', 'text/html');
+
+        $this->assertStringNotContainsString('sk-ant-sid01-leak999_ABC', $output);
+        $this->assertStringContainsString('[REDACTED]', $output);
+    }
+}

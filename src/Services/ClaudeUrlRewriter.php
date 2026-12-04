@@ -1,0 +1,165 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Refatbd\LaravelClaudeMirror\Services;
+
+/**
+ * Rewrites upstream Claude.ai and ClaudeUserContent (Artifacts) HTTP, WebSocket,
+ * and JSON-escaped URLs to the local Mirror origin and scrubs leaked session keys.
+ */
+class ClaudeUrlRewriter
+{
+    public function rewriteText(
+        string $body,
+        string $localOrigin,
+        string $contentType = 'text/html',
+        string $basePath = '',
+        ?string $artifactMode = null
+    ): string {
+        $origin = rtrim($localOrigin, '/');
+        if ($origin === '' || $body === '') {
+            return $this->scrubSecrets($body);
+        }
+
+        $mode = $artifactMode ?: (string) config('claude-mirror.artifacts.mode', 'subpath');
+        $normalizedBase = $this->normalizeBasePath($basePath);
+        $localRoot = $origin . $normalizedBase;
+        $wsOrigin = preg_replace('/^http/i', 'ws', $origin) ?: $origin;
+
+        $rewritten = $this->rewriteClaudeMainOrigin($body, $origin, $localRoot, $wsOrigin, $normalizedBase);
+        $rewritten = $this->rewriteArtifacts($rewritten, $origin, $mode);
+        $rewritten = $this->rewriteTelemetryHosts($rewritten, $origin);
+
+        return $this->scrubSecrets($rewritten);
+    }
+
+    public function scrubSecrets(string $text): string
+    {
+        if ($text === '') {
+            return $text;
+        }
+
+        return preg_replace('/sk-ant-sid[A-Za-z0-9_-]+/i', '[REDACTED]', $text) ?? $text;
+    }
+
+    protected function normalizeBasePath(string $basePath): string
+    {
+        $trimmed = trim($basePath, '/');
+        return $trimmed !== '' ? '/' . $trimmed : '';
+    }
+
+    protected function rewriteClaudeMainOrigin(
+        string $body,
+        string $origin,
+        string $localRoot,
+        string $wsOrigin,
+        string $normalizedBase
+    ): string {
+        $escapedOrigin = str_replace('/', '\\/', $origin);
+        $escapedRoot = str_replace('/', '\\/', $localRoot);
+        $escapedWs = str_replace('/', '\\/', $wsOrigin);
+
+        if ($normalizedBase !== '') {
+            $rootApiPaths = $this->rootApiPrefixesRegex();
+            $body = preg_replace(
+                '#https://(?:[a-z0-9-]+\.)*claude\.ai/(?=' . $rootApiPaths . '(?:/|$|\?))#i',
+                $origin . '/',
+                $body
+            ) ?? $body;
+            $body = preg_replace(
+                '#https:\\\\/\\\\/(?:[a-z0-9-]+\.)*claude\.ai\\\\/(?=' . $rootApiPaths . '(?:\\\\/|$|\?))#i',
+                $escapedOrigin . '\\/',
+                $body
+            ) ?? $body;
+        }
+
+        $body = preg_replace('#https://(?:[a-z0-9-]+\.)*claude\.ai#i', $localRoot, $body) ?? $body;
+        $body = preg_replace('#wss://(?:[a-z0-9-]+\.)*claude\.ai#i', $wsOrigin, $body) ?? $body;
+        $body = preg_replace('#https:\\\\/\\\\/(?:[a-z0-9-]+\.)*claude\.ai#i', $escapedRoot, $body) ?? $body;
+        $body = preg_replace('#wss:\\\\/\\\\/(?:[a-z0-9-]+\.)*claude\.ai#i', $escapedWs, $body) ?? $body;
+
+        return $body;
+    }
+
+    protected function rewriteArtifacts(string $body, string $origin, string $mode): string
+    {
+        $ucPrefix = '/' . trim((string) config('claude-mirror.artifacts.usercontent_prefix', '__claude_usercontent'), '/');
+        $framePrefix = '/' . trim((string) config('claude-mirror.artifacts.frame_prefix', '__claude_frame'), '/');
+        $scheme = str_starts_with(strtolower($origin), 'https://') ? 'https://' : 'http://';
+
+        if ($mode === 'subdomain') {
+            $ucDomain = trim((string) config('claude-mirror.artifacts.usercontent_domain', ''));
+            $frameDomain = trim((string) config('claude-mirror.artifacts.frame_domain', ''));
+            $ucTarget = $ucDomain !== '' ? $scheme . $ucDomain : $origin . $ucPrefix;
+            $frameBase = $frameDomain !== '' ? $frameDomain : null;
+        } else {
+            $ucTarget = $origin . $ucPrefix;
+            $frameBase = null;
+        }
+
+        $escapedUcTarget = str_replace('/', '\\/', $ucTarget);
+
+        if ($frameBase !== null) {
+            $body = preg_replace(
+                '#https://([a-z0-9-]+)\.frame\.claudeusercontent\.com#i',
+                $scheme . '$1.' . $frameBase,
+                $body
+            ) ?? $body;
+            $body = preg_replace(
+                '#https:\\\\/\\\\/([a-z0-9-]+)\.frame\.claudeusercontent\.com#i',
+                str_replace('/', '\\/', $scheme) . '$1.' . $frameBase,
+                $body
+            ) ?? $body;
+        } else {
+            $frameTarget = $origin . $framePrefix . '/$1';
+            $escapedFrameTarget = str_replace('/', '\\/', $origin . $framePrefix) . '\\/$1';
+            $body = preg_replace('#https://([a-z0-9-]+)\.frame\.claudeusercontent\.com#i', $frameTarget, $body) ?? $body;
+            $body = preg_replace('#https:\\\\/\\\\/([a-z0-9-]+)\.frame\.claudeusercontent\.com#i', $escapedFrameTarget, $body) ?? $body;
+        }
+
+        $body = preg_replace('#https://(?:www\.)?claudeusercontent\.com#i', $ucTarget, $body) ?? $body;
+        $body = preg_replace('#https:\\\\/\\\\/(?:www\.)?claudeusercontent\.com#i', $escapedUcTarget, $body) ?? $body;
+
+        return $body;
+    }
+
+    protected function rewriteTelemetryHosts(string $body, string $origin): string
+    {
+        $hosts = config('claude-mirror.browser.noop_telemetry_hosts', []);
+        if (!is_array($hosts) || $hosts === []) {
+            return $body;
+        }
+
+        foreach ($hosts as $host) {
+            $clean = trim((string) $host);
+            if ($clean === '') {
+                continue;
+            }
+            $quoted = preg_quote($clean, '#');
+            $body = preg_replace('#https://' . $quoted . '#i', $origin . '/__claude_noop', $body) ?? $body;
+        }
+
+        return $body;
+    }
+
+    protected function rootApiPrefixesRegex(): string
+    {
+        $prefixes = [
+            trim((string) config('claude-mirror.routes.api_prefix', 'api'), '/'),
+            trim((string) config('claude-mirror.routes.edge_api_prefix', 'edge-api'), '/'),
+            trim((string) config('claude-mirror.routes.next_prefix', '_next'), '/'),
+            trim((string) config('claude-mirror.routes.assets_prefix', 'assets'), '/'),
+            'images',
+            'fonts',
+            'cdn',
+        ];
+
+        $quoted = array_map(
+            static fn (string $p): string => preg_quote($p, '#'),
+            array_values(array_filter(array_unique($prefixes)))
+        );
+
+        return implode('|', $quoted);
+    }
+}
