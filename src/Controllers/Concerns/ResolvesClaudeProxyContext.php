@@ -163,11 +163,27 @@ trait ResolvesClaudeProxyContext
         $allowedForward = [
             'accept',
             'accept-language',
+            'baggage',
             'cache-control',
             'content-type',
+            'dnt',
             'pragma',
             'priority',
             'range',
+            'sec-ch-ua',
+            'sec-ch-ua-mobile',
+            'sec-ch-ua-platform',
+            'sec-fetch-dest',
+            'sec-fetch-mode',
+            'sec-fetch-site',
+            'sec-fetch-user',
+            'sentry-trace',
+            'x-activity-session-id',
+            'x-app-locale',
+            'x-client-request-id',
+            'x-expected-account',
+            'x-gated-held',
+            'x-organization-uuid',
         ];
 
         $headers = [];
@@ -178,7 +194,8 @@ trait ResolvesClaudeProxyContext
             }
             if (in_array($lower, $allowedForward, true)
                 || str_starts_with($lower, 'anthropic-')
-                || str_starts_with($lower, 'x-stainless-')) {
+                || str_starts_with($lower, 'x-stainless-')
+                || str_starts_with($lower, 'connect-')) {
                 $headers[$rawName] = is_array($values) ? implode(', ', $values) : (string) $values;
             }
         }
@@ -191,7 +208,8 @@ trait ResolvesClaudeProxyContext
         $token = $ctx['token'] ?? null;
         if ($token instanceof ClaudeMirrorToken) {
             $headers['User-Agent'] = $token->user_agent ?: (string) config('claude-mirror.http.user_agent');
-            $cookieHeader = $this->claudeClient->buildUpstreamCookieHeader($token, $orgOverride);
+            $extraCookies = $this->extractForwardableClientCookies($request, $targetPath, $headers['User-Agent']);
+            $cookieHeader = $this->claudeClient->buildUpstreamCookieHeader($token, $orgOverride, $extraCookies);
             if ($cookieHeader !== '') {
                 $headers['Cookie'] = $cookieHeader;
             }
@@ -271,6 +289,185 @@ trait ResolvesClaudeProxyContext
         ));
 
         return $response;
+    }
+
+    /**
+     * Emits non-HttpOnly non-secret marker cookies required by Claude.ai's browser shell
+     * (`lastActiveOrg`, `sessionKeyLC`, `sessionKeyV3LC`, `anthropic-device-id`) without exposing sessionKey.
+     */
+    protected function attachClientSessionCookies(Response $response, Request $request, array $ctx): Response
+    {
+        /** @var ?ClaudeMirrorToken $token */
+        $token = $ctx['token'] ?? null;
+        if (!$token instanceof ClaudeMirrorToken) {
+            return $response;
+        }
+
+        $isSecure = $this->security->isSecureRequest($request);
+        $expiry = now()->addDays(7)->getTimestamp();
+        $cookies = [];
+
+        $orgId = trim((string) (($ctx['org_id'] ?? '') !== '' ? $ctx['org_id'] : ($token->org_id ?? '')));
+        if ($orgId !== '') {
+            $cookies['lastActiveOrg'] = [$orgId, $expiry];
+        }
+
+        if (is_string($token->session_key) && $token->session_key !== '') {
+            $marker = $this->security->deriveClientSessionMarker($token);
+            $cookies['sessionKeyLC'] = [$marker, $expiry];
+            $cookies['sessionKeyV3LC'] = [$marker, $expiry];
+        }
+
+        $existingDeviceId = trim((string) $request->cookies->get('anthropic-device-id', ''));
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $existingDeviceId) !== 1) {
+            $cookies['anthropic-device-id'] = [
+                $this->security->deriveClientDeviceId($token),
+                now()->addDays(365)->getTimestamp(),
+            ];
+        }
+
+        foreach ($cookies as $name => [$value, $exp]) {
+            $response->headers->setCookie(new Cookie(
+                $name,
+                $value,
+                $exp,
+                '/',
+                null,
+                $isSecure,
+                false,
+                false,
+                Cookie::SAMESITE_LAX
+            ));
+        }
+
+        return $response;
+    }
+
+    /**
+     * Propagates explicitly allowlisted non-secret Claude shell state cookies (`__Host-start-file`,
+     * `ion-vk`, `activitySessionId`, etc.) from upstream HTML responses onto the mirror origin.
+     *
+     * @param array<string, mixed> $upstreamHeaders
+     */
+    protected function attachSafeUpstreamShellCookies(Response $response, Request $request, array $upstreamHeaders): Response
+    {
+        $allowlist = [
+            '__host-start-file',
+            '__host-start-wait',
+            '__host-chat-host',
+            '__host-kept-build',
+            '__host-kept-pages',
+            'ion-vk',
+            'activitysessionid',
+        ];
+
+        $isSecure = $this->security->isSecureRequest($request);
+        $isTrustworthyOrigin = $isSecure || $this->isLoopbackHost($request->getHost());
+        $expiry = now()->addDays(27)->getTimestamp();
+
+        foreach ($upstreamHeaders as $headerName => $values) {
+            if (strtolower((string) $headerName) !== 'set-cookie') {
+                continue;
+            }
+            foreach ((array) $values as $line) {
+                $pair = trim(explode(';', (string) $line, 2)[0]);
+                if ($pair === '' || !str_contains($pair, '=')) {
+                    continue;
+                }
+                [$name, $value] = explode('=', $pair, 2);
+                $name = trim($name);
+                $lower = strtolower($name);
+                $value = trim($value);
+                if ($value === '' || !in_array($lower, $allowlist, true)) {
+                    continue;
+                }
+                $isHostPrefixed = str_starts_with($lower, '__host-');
+                if ($isHostPrefixed && !$isTrustworthyOrigin) {
+                    continue;
+                }
+                $response->headers->setCookie(new Cookie(
+                    $name,
+                    $value,
+                    $expiry,
+                    '/',
+                    null,
+                    $isHostPrefixed ? true : $isSecure,
+                    false,
+                    false,
+                    Cookie::SAMESITE_LAX
+                ));
+            }
+        }
+
+        return $response;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function extractForwardableClientCookies(Request $request, string $targetPath, string $userAgent): array
+    {
+        $blocked = [
+            'sessionkey',
+            'lastactiveorg',
+            'cf_clearance',
+            'routinghint',
+            '__cf_bm',
+            '_cfuvid',
+            strtolower(SecurityService::AFFINITY_COOKIE),
+            strtolower(SecurityService::ADMIN_COOKIE),
+            'laravel_session',
+            'xsrf-token',
+            'mirror_control',
+            'unigpt_proxy_session',
+            'unigpt_device_uuid',
+            strtolower((string) config('session.cookie', 'laravel_session')),
+        ];
+
+        $collected = [];
+        $rawCookieHeader = (string) $request->headers->get('Cookie', '');
+        if ($rawCookieHeader !== '') {
+            foreach (explode(';', $rawCookieHeader) as $segment) {
+                $segment = trim($segment);
+                if ($segment === '' || !str_contains($segment, '=')) {
+                    continue;
+                }
+                [$name, $value] = explode('=', $segment, 2);
+                $collected[trim($name)] = trim($value);
+            }
+        }
+
+        foreach ($request->cookies->all() as $name => $value) {
+            if (is_string($name) && (is_string($value) || is_numeric($value)) && !array_key_exists($name, $collected)) {
+                $collected[$name] = (string) $value;
+            }
+        }
+
+        $forward = [];
+        $hasStartFile = false;
+        foreach ($collected as $name => $value) {
+            $lower = strtolower($name);
+            if ($name === '' || $value === '' || in_array($lower, $blocked, true) || str_starts_with($lower, 'remember_')) {
+                continue;
+            }
+            if ($lower === '__host-start-file') {
+                $hasStartFile = true;
+            }
+            $forward[$name] = $value;
+        }
+
+        // Plain non-loopback HTTP origins drop __Host- cookies per RFC 6265bis; keep edge-api shell bootstrap aligned.
+        if (!$hasStartFile && str_starts_with($targetPath, '/edge-api/') && !str_contains($userAgent, 'Electron/')) {
+            $forward['__Host-start-file'] = 'shell.en-US';
+        }
+
+        return $forward;
+    }
+
+    private function isLoopbackHost(string $host): bool
+    {
+        $normalized = strtolower(trim($host, "[] \t\n\r\0\x0B"));
+        return in_array($normalized, ['127.0.0.1', 'localhost', '::1'], true);
     }
 
     protected function rewriteClientRefererPath(Request $request, string $basePath, string $fallbackPath): string

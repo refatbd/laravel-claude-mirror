@@ -168,4 +168,34 @@ class ClaudeApiProxyTest extends TestCase
         $this->assertStringContainsString('multipart/form-data; boundary=', (string) ($captured[0]['headers']['Content-Type'] ?? ''));
         $this->assertStringContainsString('spec.pdf', (string) ($captured[0]['body'] ?? ''));
     }
+
+    public function test_does_not_treat_reserved_organizations_subpath_like_discoverable_as_org_id(): void
+    {
+        ClaudeMirrorToken::create([
+            'name' => 'Primary Org',
+            'session_key' => 'sk-ant-sid01-primary-org',
+            'org_id' => '653b7a3b-9585-4ea6-9080-b9c1dd11eaa4',
+            'status' => 'active',
+        ]);
+
+        $captured = [];
+        $this->app->instance(ClaudeTransportInterface::class, new class($captured) implements ClaudeTransportInterface {
+            public function __construct(private array &$captured) {}
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->captured[] = ['url' => $url, 'options' => $options];
+                return new TransportResponse(
+                    200,
+                    ['Content-Type' => ['application/json']],
+                    '{"organizations":[],"can_create_personal":true}'
+                );
+            }
+        });
+
+        $res = $this->get('/api/organizations/discoverable');
+        $res->assertStatus(200)
+            ->assertJson(['organizations' => [], 'can_create_personal' => true]);
+        $this->assertSame('https://claude.ai/api/organizations/discoverable', $captured[0]['url']);
+    }
 }

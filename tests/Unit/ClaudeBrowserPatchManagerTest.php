@@ -49,6 +49,7 @@ class ClaudeBrowserPatchManagerTest extends TestCase
         $this->assertNotFalse($appScriptPos);
         $this->assertLessThan($appScriptPos, $patchPos);
         $this->assertStringContainsString('window.Worker', $patched);
+        $this->assertStringContainsString('proxyCdnAssets', $patched);
         $this->assertStringContainsString('XMLHttpRequest', $patched);
         $this->assertStringContainsString('__claude_frame', $patched);
         $this->assertStringContainsString('document.currentScript.parentNode.removeChild(document.currentScript)', $patched);

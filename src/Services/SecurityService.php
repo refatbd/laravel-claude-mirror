@@ -7,6 +7,7 @@ namespace Refatbd\LaravelClaudeMirror\Services;
 use Illuminate\Http\Request;
 use Refatbd\LaravelClaudeMirror\ClaudeMirror;
 use Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorSetting;
+use Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken;
 use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -242,6 +243,35 @@ class SecurityService
             return trim($m[1]);
         }
         return null;
+    }
+
+    public function deriveClientSessionMarker(ClaudeMirrorToken $token): string
+    {
+        return 'cm_' . substr(hash_hmac('sha256', 'client-lc|' . $this->clientTokenSeed($token), $this->hmacSecret()), 0, 24);
+    }
+
+    public function deriveClientDeviceId(ClaudeMirrorToken $token): string
+    {
+        $hex = substr(hash_hmac('sha256', 'device-id|' . $this->clientTokenSeed($token), $this->hmacSecret()), 0, 32);
+        $bytes = hex2bin($hex);
+        if ($bytes === false || strlen($bytes) !== 16) {
+            return '00000000-0000-4000-8000-000000000000';
+        }
+
+        // Set RFC 4122 version 4 and variant bits so client telemetry treats the ID as a valid UUIDv4.
+        $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40);
+        $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80);
+
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
+    }
+
+    private function clientTokenSeed(ClaudeMirrorToken $token): string
+    {
+        $tokenHash = is_string($token->token_hash) && $token->token_hash !== ''
+            ? $token->token_hash
+            : hash('sha256', (string) $token->session_key);
+
+        return (string) ($token->getKey() ?? '0') . '|' . $tokenHash;
     }
 
     public function hmacSecret(): string

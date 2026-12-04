@@ -97,17 +97,26 @@ class ClaudeBrowserProxyTest extends TestCase
         }
     }
 
-    public function test_rewrites_static_js_assets_with_no_store_cache_control(): void
+    public function test_rewrites_and_caches_static_assets_while_keeping_next_data_no_store(): void
     {
-        $capturedUrls = [];
-        $this->app->instance(ClaudeTransportInterface::class, new class($capturedUrls) implements ClaudeTransportInterface {
-            public function __construct(private array &$capturedUrls) {}
+        $token = ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-cdn-test',
+            'org_id' => 'org-cdn',
+            'status' => 'active',
+        ]);
+
+        $captured = [];
+        $this->app->instance(ClaudeTransportInterface::class, new class($captured) implements ClaudeTransportInterface {
+            public function __construct(private array &$captured) {}
 
             public function send(string $method, string $url, array $options = []): TransportResponse
             {
-                $this->capturedUrls[] = $url;
+                $this->captured[] = ['url' => $url, 'headers' => $options['headers'] ?? []];
                 if (str_ends_with($url, '.css')) {
-                    return new TransportResponse(200, ['Content-Type' => ['text/css']], 'body{background:url("https://claude.ai/images/bg.png")}');
+                    return new TransportResponse(200, ['Content-Type' => ['text/css'], 'Pragma' => ['no-cache']], 'body{background:url("https://claude.ai/images/bg.png")}');
+                }
+                if (str_ends_with($url, '.json')) {
+                    return new TransportResponse(200, ['Content-Type' => ['application/json']], '{"pageProps":{"url":"https://claude.ai/new"}}');
                 }
                 return new TransportResponse(
                     200,
@@ -117,15 +126,43 @@ class ClaudeBrowserProxyTest extends TestCase
             }
         });
 
-        $res = $this->get('/_next/static/chunks/main.js');
-        $res->assertStatus(200);
-        $this->assertSame('https://claude.ai/_next/static/chunks/main.js', $capturedUrls[0]);
-        $this->assertStringContainsString('http://localhost/edge-api/bootstrap', (string) $res->getContent());
-        $this->assertStringContainsString('no-store', (string) $res->headers->get('Cache-Control'));
+        // 1. Hashed /_next/static asset: rewritten, cached server-side, immutable browser cache
+        $res1 = $this->get('/_next/static/chunks/main.js');
+        $res1->assertStatus(200);
+        $this->assertSame('https://claude.ai/_next/static/chunks/main.js', $captured[0]['url']);
+        $this->assertStringContainsString('http://localhost/edge-api/bootstrap', (string) $res1->getContent());
+        $this->assertStringContainsString('immutable', strtolower((string) $res1->headers->get('Cache-Control')));
+        $this->assertStringNotContainsString('no-store', strtolower((string) $res1->headers->get('Cache-Control')));
 
+        // Second request hits MirrorCache without invoking transport
+        $res2 = $this->get('/_next/static/chunks/main.js');
+        $res2->assertStatus(200);
+        $this->assertCount(1, $captured);
+        $this->assertStringContainsString('http://localhost/edge-api/bootstrap', (string) $res2->getContent());
+
+        // 2. /assets/*.css: cached with Pragma stripped
         $css = $this->get('/assets/app.css');
         $css->assertStatus(200);
-        $this->assertSame('https://claude.ai/assets/app.css', $capturedUrls[1]);
+        $this->assertSame('https://claude.ai/assets/app.css', $captured[1]['url']);
         $this->assertStringContainsString('http://localhost/images/bg.png', (string) $css->getContent());
+        $this->assertNull($css->headers->get('Pragma'));
+        $this->assertStringContainsString('public', strtolower((string) $css->headers->get('Cache-Control')));
+
+        // 3. /__claude_assets_proxy/*: public CDN skips token pool lock & strips sessionKey cookies
+        $cdn1 = $this->get('/__claude_assets_proxy/claude-ai/v2/assets/v1/shared-960.js');
+        $cdn1->assertStatus(200);
+        $cdn2 = $this->get('/__claude_assets_proxy/claude-ai/v2/assets/v1/shared-960.js');
+        $cdn2->assertStatus(200);
+        $this->assertCount(3, $captured);
+        $this->assertArrayNotHasKey('Cookie', $captured[2]['headers']);
+        $this->assertSame(0, (int) $token->fresh()->total_requests);
+
+        // 4. /_next/data/*.json: dynamic per-session data stays no-store and uncached
+        $data1 = $this->get('/_next/data/build-99/new.json');
+        $data1->assertStatus(200);
+        $this->assertStringContainsString('no-store', strtolower((string) $data1->headers->get('Cache-Control')));
+        $data2 = $this->get('/_next/data/build-99/new.json');
+        $data2->assertStatus(200);
+        $this->assertCount(5, $captured);
     }
 }

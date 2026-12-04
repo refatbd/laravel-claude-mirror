@@ -64,8 +64,11 @@ class ClaudeApiProxyController extends Controller
         $orgId = null;
         $conversationId = null;
         if (preg_match('#^/api/organizations/([A-Za-z0-9_-]+)(?:/chat_conversations/([A-Za-z0-9_-]+))?#', $upstreamPath, $m)) {
-            $orgId = $m[1];
-            $conversationId = $m[2] ?? null;
+            $reservedSubpaths = ['discoverable', 'invites', 'create', 'pending_invites', 'billing', 'accept_invite'];
+            if (!in_array(strtolower($m[1]), $reservedSubpaths, true)) {
+                $orgId = $m[1];
+                $conversationId = $m[2] ?? null;
+            }
         }
 
         $ctx = $this->resolveClaudeProxyContext($request, $orgId, false);

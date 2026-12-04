@@ -91,4 +91,13 @@ class TransportLayerTest extends TestCase
         config()->set('claude-mirror.transport.driver', 'sidecar');
         $this->assertInstanceOf(SidecarTransport::class, $manager->driver());
     }
+
+    public function test_guzzle_transport_reuses_persistent_default_client_for_keep_alive(): void
+    {
+        $transport = new GuzzleTransport();
+        $first = $transport->clientInstance();
+        $second = $transport->clientInstance();
+
+        $this->assertSame($first, $second);
+    }
 }

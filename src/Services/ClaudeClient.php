@@ -128,7 +128,10 @@ class ClaudeClient
         return 'free';
     }
 
-    public function buildUpstreamCookieHeader(ClaudeMirrorToken $token, ?string $orgOverride = null): string
+    /**
+     * @param array<string, string> $extraCookies
+     */
+    public function buildUpstreamCookieHeader(ClaudeMirrorToken $token, ?string $orgOverride = null, array $extraCookies = []): string
     {
         $parts = [];
         if ($token->session_key) {
@@ -140,6 +143,30 @@ class ClaudeClient
         }
         if ($token->cf_clearance) {
             $parts[] = 'cf_clearance=' . $token->cf_clearance;
+        }
+
+        $reserved = [
+            'sessionkey',
+            'lastactiveorg',
+            'cf_clearance',
+            'claude_mirror_affinity',
+            'claude_mirror_admin',
+            'laravel_session',
+            'xsrf-token',
+        ];
+        foreach ($extraCookies as $name => $value) {
+            $cleanName = trim((string) $name);
+            if ($cleanName === '' || in_array(strtolower($cleanName), $reserved, true)) {
+                continue;
+            }
+            if (preg_match('/^[!#$%&\'*+\-.^_`|~0-9A-Za-z]+$/', $cleanName) !== 1) {
+                continue;
+            }
+            $cleanValue = str_replace(["\r", "\n", ';'], '', trim((string) $value));
+            if ($cleanValue === '') {
+                continue;
+            }
+            $parts[] = $cleanName . '=' . $cleanValue;
         }
 
         return implode('; ', $parts);

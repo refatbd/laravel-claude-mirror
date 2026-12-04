@@ -14,6 +14,7 @@ use Refatbd\LaravelClaudeMirror\Services\ClaudeClient;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeTokenPoolManager;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeUrlRewriter;
 use Refatbd\LaravelClaudeMirror\Services\FailureTracker;
+use Refatbd\LaravelClaudeMirror\Services\MirrorCache;
 use Refatbd\LaravelClaudeMirror\Services\SecurityService;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -32,8 +33,11 @@ class ClaudeBrowserProxyController extends Controller
         protected ClaudeTokenPoolManager $pool,
         protected ClaudeClient $claudeClient,
         protected SecurityService $security,
-        protected FailureTracker $failures
-    ) {}
+        protected FailureTracker $failures,
+        protected ?MirrorCache $cache = null
+    ) {
+        $this->cache ??= new MirrorCache();
+    }
 
     public function noop(): Response
     {
@@ -137,12 +141,20 @@ class ClaudeBrowserProxyController extends Controller
         bool $allowMissingToken,
         bool $attachAffinity = true
     ): Response {
-        $ctx = $this->resolveClaudeProxyContext($request, null, $allowMissingToken);
+        $isCacheableStatic = !$isArtifactOrigin
+            && ($request->isMethod('GET') || $request->isMethod('HEAD'))
+            && $this->isCacheableStaticAsset($upstreamOrigin, $targetPath);
+        $skipTokenPool = $isCacheableStatic && ClaudeMirror::resolveWebContextResolver() === null;
+
+        $ctx = $skipTokenPool
+            ? $this->emptyProxyContext(false)
+            : $this->resolveClaudeProxyContext($request, null, $allowMissingToken || $isCacheableStatic);
+
         if ($ctx['short_circuit'] instanceof Response) {
             return $ctx['short_circuit'];
         }
 
-        if (empty($ctx['token']) && empty($ctx['skip_token_pool']) && !$allowMissingToken) {
+        if (!$skipTokenPool && empty($ctx['token']) && empty($ctx['skip_token_pool']) && !$allowMissingToken) {
             return response(
                 'Claude Mirror is not configured yet. Add a Claude sessionKey at /' . trim((string) config('claude-mirror.routes.admin_prefix', 'claude-mirror/admin'), '/') . '.',
                 503,
@@ -161,6 +173,27 @@ class ClaudeBrowserProxyController extends Controller
         $rewriteOrigin = ($isArtifactOrigin && (string) config('claude-mirror.artifacts.mode', 'subpath') === 'subdomain')
             ? $this->security->resolveMainOrigin($request)
             : $localOrigin;
+
+        $cacheKey = null;
+        if ($isCacheableStatic && $this->shouldCacheStaticAssets()) {
+            $cacheKey = $this->buildStaticAssetCacheKey($upstreamOrigin, $targetPath, $request, $rewriteOrigin, $basePath);
+            $cached = $this->cache->get($cacheKey);
+            if (is_array($cached) && isset($cached['body_b64'], $cached['headers']) && is_string($cached['body_b64']) && is_array($cached['headers'])) {
+                $decodedBody = base64_decode($cached['body_b64'], true);
+                if ($decodedBody !== false) {
+                    $cachedHeaders = $cached['headers'];
+                    $headerFilter = ClaudeMirror::resolveBrowserResponseHeadersFilter();
+                    if ($headerFilter !== null) {
+                        $filtered = $headerFilter($cachedHeaders, $request, $ctx);
+                        if (is_array($filtered)) {
+                            $cachedHeaders = $filtered;
+                        }
+                    }
+                    return response($decodedBody, (int) ($cached['status'] ?? 200), $cachedHeaders);
+                }
+            }
+        }
+
         $url = $this->resolveUpstreamTargetUrl($upstreamOrigin, $targetPath, $request, $ctx);
         $headers = $this->buildUpstreamHeaders($request, $ctx, $upstreamOrigin, $targetPath);
         $body = in_array($request->method(), ['GET', 'HEAD'], true) ? null : (string) $request->getContent();
@@ -219,10 +252,37 @@ class ClaudeBrowserProxyController extends Controller
             $flatHeaders['Cache-Control'] = 'no-store';
         } elseif ($isRewritableText) {
             $outBody = $this->rewriter->rewriteText($rawBody, $rewriteOrigin, $contentType, $basePath);
-            $flatHeaders['Cache-Control'] = 'no-store';
+            if ($isCacheableStatic && $status === 200) {
+                foreach (['Pragma', 'pragma', 'Expires', 'expires'] as $staleHeader) {
+                    unset($flatHeaders[$staleHeader]);
+                }
+                $ttl = max(60, (int) config('claude-mirror.cache.static_ttl_seconds', 21600));
+                $flatHeaders['Cache-Control'] = 'public, max-age=' . $ttl . ', immutable';
+                $flatHeaders['Vary'] = 'Host';
+            } else {
+                $flatHeaders['Cache-Control'] = 'no-store';
+            }
         } else {
             $outBody = $rawBody;
-            $flatHeaders['Cache-Control'] ??= 'public, max-age=86400';
+            if ($isCacheableStatic && $status === 200) {
+                foreach (['Pragma', 'pragma', 'Expires', 'expires'] as $staleHeader) {
+                    unset($flatHeaders[$staleHeader]);
+                }
+                $ttl = max(60, (int) config('claude-mirror.cache.static_ttl_seconds', 21600));
+                $flatHeaders['Cache-Control'] = 'public, max-age=' . $ttl . ', immutable';
+                $flatHeaders['Vary'] = 'Host';
+            } else {
+                $flatHeaders['Cache-Control'] ??= 'public, max-age=86400';
+            }
+        }
+
+        if ($cacheKey !== null && $request->isMethod('GET') && $status === 200 && !$isHtml && $outBody !== '' && strlen($outBody) <= 2_000_000) {
+            $ttl = max(60, (int) config('claude-mirror.cache.static_ttl_seconds', 21600));
+            $this->cache->put($cacheKey, [
+                'status' => $status,
+                'headers' => $flatHeaders,
+                'body_b64' => base64_encode($outBody),
+            ], $ttl);
         }
 
         $headerFilter = ClaudeMirror::resolveBrowserResponseHeadersFilter();
@@ -234,6 +294,10 @@ class ClaudeBrowserProxyController extends Controller
         }
 
         $response = response($outBody, $status, $flatHeaders);
+        if ($isHtml && !$isArtifactOrigin) {
+            $response = $this->attachClientSessionCookies($response, $request, $ctx);
+            $response = $this->attachSafeUpstreamShellCookies($response, $request, $upstream->headers());
+        }
         return $attachAffinity ? $this->attachAffinityCookieIfStandalone($response, $request, $ctx) : $response;
     }
 
@@ -285,6 +349,53 @@ class ClaudeBrowserProxyController extends Controller
             || str_starts_with($path, '/images/')
             || str_starts_with($path, '/fonts/')
             || str_starts_with($path, '/cdn/');
+    }
+
+    protected function isCacheableStaticAsset(string $upstreamOrigin, string $targetPath): bool
+    {
+        if (str_starts_with($targetPath, '/_next/data/')) {
+            return false;
+        }
+
+        if ($upstreamOrigin === 'https://assets-proxy.anthropic.com') {
+            return true;
+        }
+
+        return str_starts_with($targetPath, '/_next/static/')
+            || str_starts_with($targetPath, '/assets/')
+            || str_starts_with($targetPath, '/images/')
+            || str_starts_with($targetPath, '/fonts/')
+            || str_starts_with($targetPath, '/cdn/')
+            || preg_match('#\.(?:woff2?|ttf|otf|png|jpe?g|gif|svg|ico|webp)$#i', $targetPath) === 1;
+    }
+
+    protected function shouldCacheStaticAssets(): bool
+    {
+        return (bool) config('claude-mirror.cache.static_assets', true)
+            && (bool) config('claude-mirror.cache.assets_in_redis', true);
+    }
+
+    protected function buildStaticAssetCacheKey(
+        string $upstreamOrigin,
+        string $targetPath,
+        Request $request,
+        string $rewriteOrigin,
+        string $basePath
+    ): string {
+        $signature = implode('|', [
+            $upstreamOrigin,
+            $targetPath,
+            (string) $request->getQueryString(),
+            $rewriteOrigin,
+            $basePath,
+            (string) config('claude-mirror.artifacts.mode', 'subpath'),
+            (string) config('claude-mirror.routes.api_prefix', 'api'),
+            (string) config('claude-mirror.routes.edge_api_prefix', 'edge-api'),
+            (string) config('claude-mirror.routes.next_prefix', '_next'),
+            (string) config('claude-mirror.routes.assets_prefix', 'assets'),
+        ]);
+
+        return 'static_asset:' . sha1($signature);
     }
 
     protected function isRewritableText(string $contentType, string $path): bool

@@ -15,6 +15,8 @@ use Refatbd\LaravelClaudeMirror\Exceptions\UpstreamRequestException;
  */
 class SidecarTransport implements ClaudeTransportInterface
 {
+    protected ?Client $defaultClient = null;
+
     public function __construct(
         protected ?string $sidecarUrl = null,
         protected ?string $impersonate = null,
@@ -26,10 +28,10 @@ class SidecarTransport implements ClaudeTransportInterface
         $baseUrl = rtrim((string) ($this->sidecarUrl ?: config('claude-mirror.transport.sidecar_url', 'http://127.0.0.1:8789')), '/');
         $impersonate = (string) ($options['impersonate'] ?? $this->impersonate ?: config('claude-mirror.transport.impersonate', 'chrome'));
 
-        $client = $this->client ?? new Client([
+        $client = $this->client ?? ($this->defaultClient ??= new Client([
             'http_errors' => false,
             'allow_redirects' => false,
-        ]);
+        ]));
 
         $headers = [];
         if (!empty($options['headers']) && is_array($options['headers'])) {

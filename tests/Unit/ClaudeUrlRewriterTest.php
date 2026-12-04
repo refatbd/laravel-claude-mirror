@@ -27,9 +27,14 @@ class ClaudeUrlRewriterTest extends TestCase
     {
         $rewriter = new ClaudeUrlRewriter();
         $html = '<link id="platform-files" rel="preload" href="https://assets-proxy.anthropic.com/claude-ai/v2/assets/v1/shell-files.json">';
-        $out = $rewriter->rewriteText($html, 'https://mirror.example.com', 'text/html');
 
-        $this->assertStringContainsString('https://mirror.example.com/__claude_assets_proxy/claude-ai/v2/assets/v1/shell-files.json', $out);
+        config()->set('claude-mirror.browser.proxy_cdn_assets', false);
+        $direct = $rewriter->rewriteText($html, 'https://mirror.example.com', 'text/html');
+        $this->assertStringContainsString('https://assets-proxy.anthropic.com/claude-ai/v2/assets/v1/shell-files.json', $direct);
+
+        config()->set('claude-mirror.browser.proxy_cdn_assets', true);
+        $proxied = $rewriter->rewriteText($html, 'https://mirror.example.com', 'text/html');
+        $this->assertStringContainsString('https://mirror.example.com/__claude_assets_proxy/claude-ai/v2/assets/v1/shell-files.json', $proxied);
     }
 
     public function test_rewrites_upstream_api_prefixes_to_configured_custom_local_prefixes(): void

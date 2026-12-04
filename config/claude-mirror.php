@@ -105,5 +105,7 @@ return [
         'store' => env('CLAUDE_MIRROR_CACHE_STORE', null),
         'prefix' => env('CLAUDE_MIRROR_CACHE_PREFIX', 'claude_mirror:'),
         'assets_in_redis' => env('CLAUDE_MIRROR_CACHE_ASSETS_IN_REDIS', true),
+        'static_assets' => env('CLAUDE_MIRROR_CACHE_STATIC_ASSETS', true),
+        'static_ttl_seconds' => (int) env('CLAUDE_MIRROR_STATIC_TTL_SECONDS', 21600),
     ],
 ];

@@ -11,16 +11,23 @@ use Refatbd\LaravelClaudeMirror\Exceptions\UpstreamRequestException;
 
 class GuzzleTransport implements ClaudeTransportInterface
 {
+    protected ?Client $defaultClient = null;
+
     public function __construct(
         protected ?Client $client = null
     ) {}
 
-    public function send(string $method, string $url, array $options = []): TransportResponse
+    public function clientInstance(): Client
     {
-        $client = $this->client ?? new Client([
+        return $this->client ?? ($this->defaultClient ??= new Client([
             'http_errors' => false,
             'allow_redirects' => false,
-        ]);
+        ]));
+    }
+
+    public function send(string $method, string $url, array $options = []): TransportResponse
+    {
+        $client = $this->clientInstance();
 
         $guzzleOptions = [
             'http_errors' => false,

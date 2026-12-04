@@ -106,6 +106,7 @@ class ClaudeBrowserPatchManager
         $jsonUcDomain = json_encode($ucDomain, JSON_UNESCAPED_SLASHES);
         $jsonFrameDomain = json_encode($frameDomain, JSON_UNESCAPED_SLASHES);
         $jsonNoopHosts = json_encode(array_values((array) config('claude-mirror.browser.noop_telemetry_hosts', [])), JSON_UNESCAPED_SLASHES);
+        $jsonProxyCdn = json_encode((bool) config('claude-mirror.browser.proxy_cdn_assets', false));
         $jsonPrefixMap = json_encode([
             '/api' => $apiPrefix,
             '/edge-api' => $edgeApiPrefix,
@@ -128,6 +129,7 @@ class ClaudeBrowserPatchManager
     var ucDomain = {$jsonUcDomain};
     var frameDomain = {$jsonFrameDomain};
     var noopHosts = {$jsonNoopHosts} || [];
+    var proxyCdnAssets = {$jsonProxyCdn};
     var prefixMap = {$jsonPrefixMap} || {};
     var localWs = localOrigin.replace(/^http/i, 'ws');
 
@@ -141,7 +143,7 @@ class ClaudeBrowserPatchManager
       return null;
     }
 
-    function rewriteUrl(u) {
+    function rewriteUrl(u, forceProxyCdn) {
       if (typeof u !== 'string') return u;
       try {
         var parsed = new URL(u, window.location.href);
@@ -165,7 +167,10 @@ class ClaudeBrowserPatchManager
           return localOrigin + ucPrefix + parsed.pathname + parsed.search + parsed.hash;
         }
         if (host === 'assets-proxy.anthropic.com') {
-          return localOrigin + '/__claude_assets_proxy' + parsed.pathname + parsed.search + parsed.hash;
+          if (proxyCdnAssets || forceProxyCdn) {
+            return localOrigin + '/__claude_assets_proxy' + parsed.pathname + parsed.search + parsed.hash;
+          }
+          return u;
         }
         if (host === 'claude.ai' || host.endsWith('.claude.ai')) {
           var isWs = parsed.protocol === 'wss:' || parsed.protocol === 'ws:';
@@ -261,7 +266,7 @@ class ClaudeBrowserPatchManager
     var OrigWorker = window.Worker;
     if (typeof OrigWorker === 'function') {
       window.Worker = function(url, opts) {
-        try { url = rewriteUrl(String(url)); } catch (_e) {}
+        try { url = rewriteUrl(String(url), true); } catch (_e) {}
         return opts !== undefined ? new OrigWorker(url, opts) : new OrigWorker(url);
       };
       window.Worker.prototype = OrigWorker.prototype;

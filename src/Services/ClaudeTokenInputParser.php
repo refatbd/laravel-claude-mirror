@@ -18,6 +18,12 @@ class ClaudeTokenInputParser
     public function parse(string $raw): array
     {
         $trimmed = trim($raw);
+        if (str_starts_with($trimmed, '"') && str_ends_with($trimmed, '"')) {
+            $unwrapped = json_decode($trimmed, true);
+            if (is_string($unwrapped)) {
+                $trimmed = trim($unwrapped);
+            }
+        }
         if ($trimmed === '') {
             throw new InvalidArgumentException('Please provide a Claude sessionKey, Cookie string, or JSON cookie export.');
         }
