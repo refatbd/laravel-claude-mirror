@@ -1,0 +1,74 @@
+{
+    "name": "refatbd/laravel-claude-mirror",
+    "description": "High-performance Claude.ai Web UI reverse proxy for Laravel with encrypted sessionKey pooling, Artifact origin rewriting, pluggable HTTP/TLS transport, and SaaS integration hooks.",
+    "keywords": [
+        "refatbd",
+        "laravel",
+        "claude",
+        "anthropic",
+        "reverse-proxy",
+        "mirror"
+    ],
+    "homepage": "https://github.com/refatbd/laravel-claude-mirror",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Mostafizur Rahman Refat",
+            "email": "rjrefat@gmail.com",
+            "homepage": "https://github.com/refatbd"
+        }
+    ],
+    "require": {
+        "php": "^8.2|^8.3|^8.4|^8.5",
+        "ext-json": "*",
+        "ext-mbstring": "*",
+        "ext-openssl": "*",
+        "guzzlehttp/guzzle": "^7.8|^8.0",
+        "illuminate/console": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/database": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/http": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/routing": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/support": "^10.0|^11.0|^12.0|^13.0"
+    },
+    "require-dev": {
+        "mockery/mockery": "^1.6",
+        "orchestra/testbench": "^8.0|^9.0|^10.0|^11.0",
+        "phpunit/phpunit": "^10.5|^11.0|^12.0"
+    },
+    "suggest": {
+        "ext-redis": "Recommended for high-concurrency Redis caching and atomic counters",
+        "predis/predis": "Pure-PHP Redis client (^2.2|^3.0) when phpredis extension is not enabled"
+    },
+    "autoload": {
+        "psr-4": {
+            "Refatbd\\LaravelClaudeMirror\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Refatbd\\LaravelClaudeMirror\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Refatbd\\LaravelClaudeMirror\\ClaudeMirrorServiceProvider"
+            ],
+            "aliases": {
+                "ClaudeMirror": "Refatbd\\LaravelClaudeMirror\\Facades\\ClaudeMirror"
+            }
+        }
+    },
+    "scripts": {
+        "test": "vendor/bin/phpunit",
+        "test:dox": "vendor/bin/phpunit --testdox"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "php-http/discovery": true
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
