@@ -15,7 +15,8 @@ class ClaudeUrlRewriter
         string $localOrigin,
         string $contentType = 'text/html',
         string $basePath = '',
-        ?string $artifactMode = null
+        ?string $artifactMode = null,
+        string $artifactMountPrefix = ''
     ): string {
         $origin = rtrim($localOrigin, '/');
         if ($origin === '' || $body === '') {
@@ -27,9 +28,12 @@ class ClaudeUrlRewriter
         $localRoot = $origin . $normalizedBase;
         $wsOrigin = preg_replace('/^http/i', 'ws', $origin) ?: $origin;
 
-        $rewritten = $this->rewriteClaudeMainOrigin($body, $origin, $localRoot, $wsOrigin, $normalizedBase);
+        $rewritten = $this->rewriteTelemetryHosts($body, $origin);
+        $rewritten = $this->rewriteClaudeMainOrigin($rewritten, $origin, $localRoot, $wsOrigin, $normalizedBase);
         $rewritten = $this->rewriteArtifacts($rewritten, $origin, $mode);
-        $rewritten = $this->rewriteTelemetryHosts($rewritten, $origin);
+        if ($artifactMountPrefix !== '') {
+            $rewritten = $this->rewriteArtifactRootRelativePaths($rewritten, $artifactMountPrefix);
+        }
 
         return $this->scrubSecrets($rewritten);
     }
@@ -70,6 +74,34 @@ class ClaudeUrlRewriter
         $escapedOrigin = str_replace('/', '\\/', $origin);
         $escapedRoot = str_replace('/', '\\/', $localRoot);
         $escapedWs = str_replace('/', '\\/', $wsOrigin);
+
+        if ($normalizedBase !== '') {
+            $body = preg_replace_callback(
+                '#((?:\\\\?["\'])?allowedParentOrigins(?:\\\\?["\'])?\s*:\s*\[)([^\]]+)(\])#',
+                static function (array $m) use ($origin, $escapedOrigin): string {
+                    $inner = preg_replace('#https://(?:[a-z0-9-]+\.)*claude\.ai#i', $origin, $m[2]) ?? $m[2];
+                    $inner = preg_replace('#https:\\\\/\\\\/(?:[a-z0-9-]+\.)*claude\.ai#i', $escapedOrigin, $inner) ?? $inner;
+                    return $m[1] . $inner . $m[3];
+                },
+                $body
+            ) ?? $body;
+        }
+
+        $body = preg_replace('#https://a\.claude\.ai#i', $origin . '/__claude_a', $body) ?? $body;
+        $body = preg_replace('#https:\\\\/\\\\/a\.claude\.ai#i', $escapedOrigin . '\\/__claude_a', $body) ?? $body;
+
+        $hostWithPort = (string) (parse_url($origin, PHP_URL_HOST) ?: '');
+        $port = parse_url($origin, PHP_URL_PORT);
+        if ($hostWithPort !== '' && $port !== null) {
+            $hostWithPort .= ':' . $port;
+        }
+        if ($hostWithPort !== '') {
+            $body = preg_replace_callback(
+                '#(["\']?defaultParentOrigin["\']?\s*:\s*["\']|\\\\["\']defaultParentOrigin\\\\["\']\s*:\s*\\\\["\'])claude\.ai(["\']|\\\\["\'])#',
+                static fn (array $m): string => $m[1] . $hostWithPort . $m[2],
+                $body
+            ) ?? $body;
+        }
 
         $prefixMap = $this->upstreamToLocalPrefixMap();
         $body = preg_replace_callback(
@@ -158,7 +190,38 @@ class ClaudeUrlRewriter
             }
             $quoted = preg_quote($clean, '#');
             $body = preg_replace('#https://' . $quoted . '#i', $origin . '/__claude_noop', $body) ?? $body;
+            $body = preg_replace('#https:\\\\/\\\\/' . $quoted . '#i', str_replace('/', '\\/', $origin . '/__claude_noop'), $body) ?? $body;
         }
+
+        return $body;
+    }
+
+    /**
+     * Prefix root-relative asset/lib/API URLs inside subpath-mounted artifact origins
+     * (/__claude_usercontent, /__claude_frame/<id>, /__claude_a) so they do not hit main claude.ai.
+     */
+    protected function rewriteArtifactRootRelativePaths(string $body, string $mountPrefix): string
+    {
+        $mount = '/' . trim($mountPrefix, '/');
+        if ($mount === '/') {
+            return $body;
+        }
+
+        $escapedMount = str_replace('/', '\\/', $mount);
+        $quotedMount = preg_quote(ltrim($mount, '/'), '#');
+        $subPaths = '(?:_next|libs|cdn-cgi|favicon(?:-[0-9x]+)?\.(?:ico|svg|png)|api(?:\\\/|/)?(?:placeholder|convert-pdf)\b)';
+
+        $body = preg_replace(
+            '#(?<=["\'\(=])/(?!/' . '|' . $quotedMount . '(?:/|$))(' . $subPaths . ')#',
+            $mount . '/$1',
+            $body
+        ) ?? $body;
+
+        $body = preg_replace(
+            '#(?<=["\'\(])\\\\/(?!\\\\/|' . str_replace('/', '\\\\/', $quotedMount) . '(?:\\\\/|$))(' . $subPaths . ')#',
+            $escapedMount . '\\/$1',
+            $body
+        ) ?? $body;
 
         return $body;
     }

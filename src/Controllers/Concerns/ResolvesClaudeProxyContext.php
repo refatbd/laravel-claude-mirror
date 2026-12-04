@@ -158,8 +158,14 @@ trait ResolvesClaudeProxyContext
      * @param array<string, mixed> $ctx
      * @return array<string, string>
      */
-    protected function buildUpstreamHeaders(Request $request, array $ctx, string $upstreamOrigin, string $targetPath, ?string $orgOverride = null): array
-    {
+    protected function buildUpstreamHeaders(
+        Request $request,
+        array $ctx,
+        string $upstreamOrigin,
+        string $targetPath,
+        ?string $orgOverride = null,
+        bool $includeSessionAuth = true
+    ): array {
         $allowedForward = [
             'accept',
             'accept-language',
@@ -181,6 +187,7 @@ trait ResolvesClaudeProxyContext
             'x-activity-session-id',
             'x-app-locale',
             'x-client-request-id',
+            'x-convert-pdf-token',
             'x-expected-account',
             'x-gated-held',
             'x-organization-uuid',
@@ -208,10 +215,12 @@ trait ResolvesClaudeProxyContext
         $token = $ctx['token'] ?? null;
         if ($token instanceof ClaudeMirrorToken) {
             $headers['User-Agent'] = $token->user_agent ?: (string) config('claude-mirror.http.user_agent');
-            $extraCookies = $this->extractForwardableClientCookies($request, $targetPath, $headers['User-Agent']);
-            $cookieHeader = $this->claudeClient->buildUpstreamCookieHeader($token, $orgOverride, $extraCookies);
-            if ($cookieHeader !== '') {
-                $headers['Cookie'] = $cookieHeader;
+            if ($includeSessionAuth) {
+                $extraCookies = $this->extractForwardableClientCookies($request, $targetPath, $headers['User-Agent']);
+                $cookieHeader = $this->claudeClient->buildUpstreamCookieHeader($token, $orgOverride, $extraCookies);
+                if ($cookieHeader !== '') {
+                    $headers['Cookie'] = $cookieHeader;
+                }
             }
         } else {
             $headers['User-Agent'] = (string) config('claude-mirror.http.user_agent');
@@ -236,7 +245,8 @@ trait ResolvesClaudeProxyContext
             : rtrim($defaultOrigin, '/');
 
         $cleanPath = '/' . ltrim($path, '/');
-        $query = $request->getQueryString();
+        $rawQuery = $request->server->get('QUERY_STRING');
+        $query = is_string($rawQuery) && $rawQuery !== '' ? $rawQuery : $request->getQueryString();
 
         return $base . $cleanPath . ($query !== null && $query !== '' ? '?' . $query : '');
     }

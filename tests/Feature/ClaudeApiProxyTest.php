@@ -198,4 +198,88 @@ class ClaudeApiProxyTest extends TestCase
             ->assertJson(['organizations' => [], 'can_create_personal' => true]);
         $this->assertSame('https://claude.ai/api/organizations/discoverable', $captured[0]['url']);
     }
+
+    public function test_preserves_304_not_modified_and_non_auth_302_redirects_and_routes_v1_and_rpc(): void
+    {
+        $token = ClaudeMirrorToken::create([
+            'name' => 'Conditional & RPC',
+            'session_key' => 'sk-ant-sid01-conditional-token',
+            'org_id' => 'org-cond',
+            'status' => 'active',
+        ]);
+
+        $captured = [];
+        $this->app->instance(ClaudeTransportInterface::class, new class($captured) implements ClaudeTransportInterface {
+            public function __construct(private array &$captured) {}
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->captured[] = ['method' => $method, 'url' => $url, 'options' => $options];
+                if (str_contains($url, 'wiggle/download-file')) {
+                    return new TransportResponse(304, ['ETag' => ['"abc-123"']], '');
+                }
+                if (str_contains($url, 'files/file-signed/contents')) {
+                    return new TransportResponse(302, ['Location' => ['https://claude.ai/api/organizations/org-cond/download/signed']], '');
+                }
+                if (str_contains($url, '/v1/code/sessions/s-1/file')) {
+                    return new TransportResponse(200, ['Content-Type' => ['application/octet-stream']], 'RAW_BIN');
+                }
+                if (str_contains($url, '/claudeai-rpc/')) {
+                    return new TransportResponse(200, ['Content-Type' => ['application/json']], '{"ok":true}');
+                }
+                return new TransportResponse(200, ['Content-Type' => ['application/json']], '{}');
+            }
+        });
+
+        $notMod = $this->get('/api/organizations/org-cond/conversations/c-1/wiggle/download-file?path=logo.svg', [
+            'If-None-Match' => '"abc-123"',
+        ]);
+        $notMod->assertStatus(304);
+        $this->assertSame('active', $token->fresh()->status);
+
+        $redirect = $this->get('/api/organizations/org-cond/files/file-signed/contents');
+        $redirect->assertStatus(302);
+        $this->assertSame('http://localhost/api/organizations/org-cond/download/signed', $redirect->headers->get('Location'));
+        $this->assertSame('active', $token->fresh()->status);
+
+        $v1 = $this->get('/v1/code/sessions/s-1/file');
+        $v1->assertStatus(200);
+        $this->assertSame('RAW_BIN', $v1->getContent());
+        $this->assertSame('https://claude.ai/v1/code/sessions/s-1/file', $captured[2]['url']);
+
+        $rpc = $this->postJson('/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/Read', ['x' => 1]);
+        $rpc->assertStatus(200)->assertJson(['ok' => true]);
+        $this->assertSame('https://claude.ai/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/Read', $captured[3]['url']);
+    }
+
+    public function test_routes_org_uuid_files_preview_to_matching_organization_token(): void
+    {
+        ClaudeMirrorToken::create([
+            'name' => 'Org First',
+            'session_key' => 'sk-ant-sid01-org-first',
+            'org_id' => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            'status' => 'active',
+        ]);
+        ClaudeMirrorToken::create([
+            'name' => 'Org Second',
+            'session_key' => 'sk-ant-sid01-org-second',
+            'org_id' => '11111111-1111-4111-8111-111111111111',
+            'status' => 'active',
+        ]);
+
+        $captured = [];
+        $this->app->instance(ClaudeTransportInterface::class, new class($captured) implements ClaudeTransportInterface {
+            public function __construct(private array &$captured) {}
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->captured[] = ['url' => $url, 'headers' => $options['headers'] ?? []];
+                return new TransportResponse(200, ['Content-Type' => ['image/png']], 'PNG');
+            }
+        });
+
+        $res = $this->get('/api/11111111-1111-4111-8111-111111111111/files/22222222-2222-4222-8222-222222222222/preview');
+        $res->assertStatus(200);
+        $this->assertStringContainsString('sessionKey=sk-ant-sid01-org-second', $captured[0]['headers']['Cookie']);
+    }
 }

@@ -93,6 +93,10 @@ $registerRoutes = static function () use (
         ->where('path', '.*')
         ->withoutMiddleware($statelessSkip);
 
+    Route::any('/__claude_a/{path?}', [ClaudeBrowserProxyController::class, 'aClaude'])
+        ->where('path', '.*')
+        ->withoutMiddleware($statelessSkip);
+
     if (config('claude-mirror.features.api_proxy', true)) {
         $apiMiddleware = (array) config('claude-mirror.routes.api_middleware', []);
 
@@ -100,6 +104,10 @@ $registerRoutes = static function () use (
             Route::any('/' . $edgeApiPrefix . '/{path?}', [ClaudeApiProxyController::class, 'proxyEdgeApi'])
                 ->where('path', '.*');
             Route::any('/' . $apiPrefix . '/{path?}', [ClaudeApiProxyController::class, 'proxyApi'])
+                ->where('path', '.*');
+            Route::any('/v1/{path?}', [ClaudeApiProxyController::class, 'proxyV1'])
+                ->where('path', '.*');
+            Route::any('/claudeai-rpc/{path?}', [ClaudeApiProxyController::class, 'proxyClaudeRpc'])
                 ->where('path', '.*');
         });
     }

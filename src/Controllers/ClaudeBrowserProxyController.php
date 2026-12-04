@@ -70,8 +70,24 @@ class ClaudeBrowserProxyController extends Controller
 
         $upstream = rtrim((string) config('claude-mirror.usercontent_upstream', 'https://www.claudeusercontent.com'), '/');
         $targetPath = '/' . ltrim($path, '/');
+        $ucPrefix = '/' . trim((string) config('claude-mirror.artifacts.usercontent_prefix', '__claude_usercontent'), '/');
+        $mount = (string) config('claude-mirror.artifacts.mode', 'subpath') !== 'subdomain' ? $ucPrefix : '';
 
-        return $this->forwardBrowserRequest($request, $upstream, $targetPath, true, true, false);
+        return $this->forwardBrowserRequest($request, $upstream, $targetPath, true, true, false, $mount);
+    }
+
+    public function aClaude(Request $request, string $path = ''): Response
+    {
+        if (!$this->guardRequest($request)) {
+            abort(404);
+        }
+
+        if (!$this->security->isAllowedHost($request->getHost())) {
+            return response('Misdirected Request: untrusted host header.', 421);
+        }
+
+        $targetPath = '/' . ltrim($path, '/');
+        return $this->forwardBrowserRequest($request, 'https://a.claude.ai', $targetPath, true, true, false, '/__claude_a');
     }
 
     public function frame(Request $request, string $frameId, string $path = ''): Response
@@ -90,8 +106,12 @@ class ClaudeBrowserProxyController extends Controller
 
         $upstream = 'https://' . $frameId . '.frame.claudeusercontent.com';
         $targetPath = '/' . ltrim($path, '/');
+        $framePrefix = '/' . trim((string) config('claude-mirror.artifacts.frame_prefix', '__claude_frame'), '/');
+        $mount = (string) config('claude-mirror.artifacts.mode', 'subpath') !== 'subdomain'
+            ? $framePrefix . '/' . $frameId
+            : '';
 
-        return $this->forwardBrowserRequest($request, $upstream, $targetPath, true, true, false);
+        return $this->forwardBrowserRequest($request, $upstream, $targetPath, true, true, false, $mount);
     }
 
     public function proxy(Request $request, string $path = ''): Response
@@ -139,12 +159,12 @@ class ClaudeBrowserProxyController extends Controller
         string $targetPath,
         bool $isArtifactOrigin,
         bool $allowMissingToken,
-        bool $attachAffinity = true
+        bool $attachAffinity = true,
+        string $artifactMountPrefix = ''
     ): Response {
-        $isCacheableStatic = !$isArtifactOrigin
-            && ($request->isMethod('GET') || $request->isMethod('HEAD'))
+        $isCacheableStatic = ($request->isMethod('GET') || $request->isMethod('HEAD'))
             && $this->isCacheableStaticAsset($upstreamOrigin, $targetPath);
-        $skipTokenPool = $isCacheableStatic && ClaudeMirror::resolveWebContextResolver() === null;
+        $skipTokenPool = ($isCacheableStatic || $isArtifactOrigin) && ClaudeMirror::resolveWebContextResolver() === null;
 
         $ctx = $skipTokenPool
             ? $this->emptyProxyContext(false)
@@ -176,7 +196,7 @@ class ClaudeBrowserProxyController extends Controller
 
         $cacheKey = null;
         if ($isCacheableStatic && $this->shouldCacheStaticAssets()) {
-            $cacheKey = $this->buildStaticAssetCacheKey($upstreamOrigin, $targetPath, $request, $rewriteOrigin, $basePath);
+            $cacheKey = $this->buildStaticAssetCacheKey($upstreamOrigin, $targetPath, $request, $rewriteOrigin, $basePath, $artifactMountPrefix);
             $cached = $this->cache->get($cacheKey);
             if (is_array($cached) && isset($cached['body_b64'], $cached['headers']) && is_string($cached['body_b64']) && is_array($cached['headers'])) {
                 $decodedBody = base64_decode($cached['body_b64'], true);
@@ -195,7 +215,7 @@ class ClaudeBrowserProxyController extends Controller
         }
 
         $url = $this->resolveUpstreamTargetUrl($upstreamOrigin, $targetPath, $request, $ctx);
-        $headers = $this->buildUpstreamHeaders($request, $ctx, $upstreamOrigin, $targetPath);
+        $headers = $this->buildUpstreamHeaders($request, $ctx, $upstreamOrigin, $targetPath, null, !$isArtifactOrigin);
         $body = in_array($request->method(), ['GET', 'HEAD'], true) ? null : (string) $request->getContent();
 
         try {
@@ -214,10 +234,11 @@ class ClaudeBrowserProxyController extends Controller
         $contentType = $upstream->headerLine('Content-Type') ?: 'text/html; charset=utf-8';
         $rawBody = $upstream->body();
 
-        if ($status === 401
-            || $status === 403
-            || $status === 429
-            || (in_array($status, [301, 302, 303, 307, 308], true) && str_contains(strtolower($upstream->headerLine('Location')), 'login'))) {
+        if (!$isArtifactOrigin
+            && ($status === 401
+                || $status === 403
+                || $status === 429
+                || (in_array($status, [301, 302, 303, 307, 308], true) && str_contains(strtolower($upstream->headerLine('Location')), 'login')))) {
             $category = $status === 401
                 ? 'upstream_unauthorized'
                 : ($status === 429 ? 'upstream_rate_limited' : 'upstream_cf_or_auth_blocked');
@@ -242,16 +263,17 @@ class ClaudeBrowserProxyController extends Controller
 
         $isHtml = stripos($contentType, 'text/html') !== false;
         $isRewritableText = $this->isRewritableText($contentType, $targetPath);
+        $artifactMode = (string) config('claude-mirror.artifacts.mode', 'subpath');
 
         if ($isHtml) {
-            $outBody = $this->patcher->patchHtml($rawBody, $rewriteOrigin, $basePath);
+            $outBody = $this->patcher->patchHtml($rawBody, $rewriteOrigin, $basePath, $artifactMode, $artifactMountPrefix);
             $injector = ClaudeMirror::resolveBrowserHtmlInjector();
             if ($injector !== null) {
                 $outBody = (string) $injector($outBody, $request, $ctx);
             }
             $flatHeaders['Cache-Control'] = 'no-store';
         } elseif ($isRewritableText) {
-            $outBody = $this->rewriter->rewriteText($rawBody, $rewriteOrigin, $contentType, $basePath);
+            $outBody = $this->rewriter->rewriteText($rawBody, $rewriteOrigin, $contentType, $basePath, $artifactMode, $artifactMountPrefix);
             if ($isCacheableStatic && $status === 200) {
                 foreach (['Pragma', 'pragma', 'Expires', 'expires'] as $staleHeader) {
                     unset($flatHeaders[$staleHeader]);
@@ -346,6 +368,7 @@ class ClaudeBrowserProxyController extends Controller
         return preg_match('#\.(js|mjs|css|woff2?|ttf|otf|png|jpg|jpeg|gif|svg|ico|json|webp|map)$#i', $path) === 1
             || str_starts_with($path, '/_next/')
             || str_starts_with($path, '/assets/')
+            || str_starts_with($path, '/libs/')
             || str_starts_with($path, '/images/')
             || str_starts_with($path, '/fonts/')
             || str_starts_with($path, '/cdn/');
@@ -363,6 +386,7 @@ class ClaudeBrowserProxyController extends Controller
 
         return str_starts_with($targetPath, '/_next/static/')
             || str_starts_with($targetPath, '/assets/')
+            || str_starts_with($targetPath, '/libs/')
             || str_starts_with($targetPath, '/images/')
             || str_starts_with($targetPath, '/fonts/')
             || str_starts_with($targetPath, '/cdn/')
@@ -380,7 +404,8 @@ class ClaudeBrowserProxyController extends Controller
         string $targetPath,
         Request $request,
         string $rewriteOrigin,
-        string $basePath
+        string $basePath,
+        string $artifactMountPrefix = ''
     ): string {
         $signature = implode('|', [
             $upstreamOrigin,
@@ -388,6 +413,7 @@ class ClaudeBrowserProxyController extends Controller
             (string) $request->getQueryString(),
             $rewriteOrigin,
             $basePath,
+            $artifactMountPrefix,
             (string) config('claude-mirror.artifacts.mode', 'subpath'),
             (string) config('claude-mirror.routes.api_prefix', 'api'),
             (string) config('claude-mirror.routes.edge_api_prefix', 'edge-api'),

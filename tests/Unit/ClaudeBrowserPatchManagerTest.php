@@ -52,6 +52,37 @@ class ClaudeBrowserPatchManagerTest extends TestCase
         $this->assertStringContainsString('proxyCdnAssets', $patched);
         $this->assertStringContainsString('XMLHttpRequest', $patched);
         $this->assertStringContainsString('__claude_frame', $patched);
+        $this->assertStringContainsString('HTMLIFrameElement', $patched);
+        $this->assertStringContainsString('MutationObserver', $patched);
+        $this->assertStringContainsString('postMessage', $patched);
+        $this->assertStringContainsString('MessageEvent', $patched);
+        $this->assertStringContainsString('__claude_a', $patched);
         $this->assertStringContainsString('document.currentScript.parentNode.removeChild(document.currentScript)', $patched);
+    }
+
+    public function test_injects_turbopack_chunk_base_path_for_artifact_mount_prefix(): void
+    {
+        $patcher = new ClaudeBrowserPatchManager();
+        $html = '<!doctype html><html><head><script src="/_next/static/chunks/turbopack.js"></script></head><body>Hi</body></html>';
+
+        $patched = $patcher->patchHtml($html, 'http://127.0.0.1:8000', '', 'subpath', '/__claude_usercontent');
+
+        $this->assertStringContainsString('window.TURBOPACK_CHUNK_BASE_PATH', $patched);
+        $this->assertStringContainsString('/__claude_usercontent/_next/', $patched);
+        $this->assertStringContainsString('history.replaceState', $patched);
+        $this->assertStringContainsString('</script><script src="/__claude_usercontent/_next/static/chunks/turbopack.js">', $patched);
+        $this->assertStringContainsString('<head><script data-claude-mirror-patch="early">', $patched);
+    }
+
+    public function test_early_patch_preserves_native_window_post_message_so_iframe_message_event_source_is_intact(): void
+    {
+        $patcher = new ClaudeBrowserPatchManager();
+        $html = '<!doctype html><html><head><title>Test</title></head><body>Hi</body></html>';
+
+        $patched = $patcher->patchHtml($html, 'http://127.0.0.1:8000', '', 'subpath');
+
+        $this->assertStringNotContainsString('wrapPostMessageOnWin(window)', $patched);
+        $this->assertStringNotContainsString('wrapPostMessageOnWin(Window.prototype)', $patched);
+        $this->assertStringContainsString('wrapPostMessageOnWin(cw)', $patched);
     }
 }

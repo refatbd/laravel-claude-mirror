@@ -74,4 +74,25 @@ class ClaudeUrlRewriterTest extends TestCase
         $this->assertStringNotContainsString('sk-ant-sid01-leak999_ABC', $output);
         $this->assertStringContainsString('[REDACTED]', $output);
     }
+
+    public function test_rewrites_a_claude_ai_and_artifact_mount_root_relative_paths(): void
+    {
+        $rewriter = new ClaudeUrlRewriter();
+
+        $mainHtml = '<iframe src="https://a.claude.ai/isolated-segment.html?v=1"></iframe>';
+        $mainOut = $rewriter->rewriteText($mainHtml, 'http://127.0.0.1:8000', 'text/html', '', 'subpath');
+        $this->assertStringContainsString('http://127.0.0.1:8000/__claude_a/isolated-segment.html?v=1', $mainOut);
+
+        $ucHtml = '<link rel="stylesheet" href="/_next/static/chunks/app.css"/><script src="/_next/static/chunks/main.js"></script><script>self.__next_f.push([1,"1:\"/_next/static/chunks/page.js\"\\n\\"/libs/mermaid.min.js\\"\\n\\"/api/convert-pdf\\"\\n\"allowedParentOrigins\":[\"https://claude.ai\",\"https://preview.claude.ai\"]"])</script><script src="/__claude_usercontent/_next/static/already.js"></script>';
+        $ucOut = $rewriter->rewriteText($ucHtml, 'https://app.example.com', 'text/html', '/w/claude', 'subpath', '/__claude_usercontent');
+
+        $this->assertStringContainsString('href="/__claude_usercontent/_next/static/chunks/app.css"', $ucOut);
+        $this->assertStringContainsString('src="/__claude_usercontent/_next/static/chunks/main.js"', $ucOut);
+        $this->assertStringContainsString('/__claude_usercontent/_next/static/chunks/page.js', $ucOut);
+        $this->assertStringContainsString('/__claude_usercontent/libs/mermaid.min.js', $ucOut);
+        $this->assertStringContainsString('/__claude_usercontent/api/convert-pdf', $ucOut);
+        $this->assertStringContainsString('\\"allowedParentOrigins\\":[\\"https://app.example.com\\"', $ucOut);
+        $this->assertStringContainsString('/__claude_usercontent/_next/static/already.js', $ucOut);
+        $this->assertStringNotContainsString('/__claude_usercontent/__claude_usercontent', $ucOut);
+    }
 }

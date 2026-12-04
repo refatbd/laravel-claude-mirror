@@ -50,6 +50,16 @@ class ClaudeApiProxyController extends Controller
         return $this->dispatch($request, $prefix, '/edge-api/' . ltrim($path, '/'));
     }
 
+    public function proxyV1(Request $request, string $path = ''): Response
+    {
+        return $this->dispatch($request, '/v1', '/v1/' . ltrim($path, '/'));
+    }
+
+    public function proxyClaudeRpc(Request $request, string $path = ''): Response
+    {
+        return $this->dispatch($request, '/claudeai-rpc', '/claudeai-rpc/' . ltrim($path, '/'));
+    }
+
     protected function dispatch(Request $request, string $localPrefix, string $upstreamPath): Response
     {
         $guard = ClaudeMirror::resolveProxyRequestGuard();
@@ -69,6 +79,8 @@ class ClaudeApiProxyController extends Controller
                 $orgId = $m[1];
                 $conversationId = $m[2] ?? null;
             }
+        } elseif (preg_match('#^/api/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/files/#i', $upstreamPath, $m)) {
+            $orgId = $m[1];
         }
 
         $ctx = $this->resolveClaudeProxyContext($request, $orgId, false);
@@ -119,30 +131,59 @@ class ClaudeApiProxyController extends Controller
             return $this->streamResponse($upstream, $request, $upstreamPath, $conversationId, $ctx);
         }
 
+        if ($status === 304) {
+            $this->releaseClaudeProxyContext($ctx, true, 304);
+            $cleaned = $this->patcher->cleanHeaders($upstream->headers(), false);
+            $flatHeaders = [];
+            foreach ($cleaned as $k => $v) {
+                $flatHeaders[$k] = is_array($v) ? implode(', ', $v) : (string) $v;
+            }
+            return $this->attachAffinityCookieIfStandalone(response('', 304, $flatHeaders), $request, $ctx);
+        }
+
         $rawBody = $upstream->body();
         $localOrigin = $this->security->resolveOrigin($request);
         $basePath = (string) ($ctx['base_path'] ?? '');
+        $location = trim($upstream->headerLine('Location'));
         $isRedirect = $status >= 300 && $status < 400;
+        $isAuthOrChallengeRedirect = $isRedirect && (
+            $location === ''
+            || preg_match('#(login|oauth|challenges\.cloudflare\.com|cdn-cgi/l/chk)#i', $location) === 1
+        );
 
-        if ($status >= 400 || $isRedirect) {
+        if ($status >= 400 || $isAuthOrChallengeRedirect) {
             $category = $status === 401
                 ? 'upstream_unauthorized'
                 : ($status === 429
                     ? 'upstream_rate_limited'
-                    : ($status === 403 || $isRedirect ? 'upstream_cf_or_auth_blocked' : 'upstream_http_' . $status));
-            $diagSummary = $rawBody !== '' ? $rawBody : ('Redirect to ' . $upstream->headerLine('Location'));
+                    : ($status === 403 || $isAuthOrChallengeRedirect ? 'upstream_cf_or_auth_blocked' : 'upstream_http_' . $status));
+            $diagSummary = $rawBody !== '' ? $rawBody : ('Redirect to ' . $location);
             $this->failures->record('upstream_http_' . $status, null, $category, $diagSummary);
             $this->releaseClaudeProxyContext($ctx, false, $status, 'Upstream returned HTTP ' . $status);
 
             $safeBody = $this->rewriter->scrubSecrets($rawBody);
-            if ($isRedirect || stripos($contentType, 'text/html') !== false || (stripos($contentType, 'json') === false && $safeBody === '')) {
+            if ($isAuthOrChallengeRedirect || stripos($contentType, 'text/html') !== false || (stripos($contentType, 'json') === false && $safeBody === '')) {
                 return response()->json([
                     'error' => 'Upstream Claude request blocked or challenged (HTTP ' . $status . ').',
                     'code' => $category,
-                ], $isRedirect ? 502 : $status);
+                ], $isAuthOrChallengeRedirect ? 502 : $status);
             }
 
             return response($safeBody, $status, ['Content-Type' => $contentType, 'Cache-Control' => 'no-store']);
+        }
+
+        if ($isRedirect) {
+            $this->releaseClaudeProxyContext($ctx, true, $status);
+            $cleaned = $this->patcher->cleanHeaders($upstream->headers(), false);
+            $flatHeaders = [];
+            foreach ($cleaned as $k => $v) {
+                $flatHeaders[$k] = is_array($v) ? implode(', ', $v) : (string) $v;
+            }
+            $rewrittenLocation = $this->rewriter->rewriteText($location, $localOrigin, 'text/plain', $basePath);
+            unset($flatHeaders['location']);
+            $flatHeaders['Location'] = $rewrittenLocation;
+            $flatHeaders['Cache-Control'] = 'no-store';
+            return $this->attachAffinityCookieIfStandalone(response('', $status, $flatHeaders), $request, $ctx);
         }
 
         $this->releaseClaudeProxyContext($ctx, true, $status);
