@@ -82,10 +82,13 @@ class TransportLayerTest extends TestCase
 
     public function test_container_resolves_configured_transport_driver(): void
     {
+        $manager = $this->app->make(ClaudeTransportInterface::class);
+        $this->assertInstanceOf(ClaudeTransportInterface::class, $manager);
+
         config()->set('claude-mirror.transport.driver', 'guzzle');
-        $this->assertInstanceOf(GuzzleTransport::class, $this->app->make(ClaudeTransportInterface::class));
+        $this->assertInstanceOf(GuzzleTransport::class, $manager->driver());
 
         config()->set('claude-mirror.transport.driver', 'sidecar');
-        $this->assertInstanceOf(SidecarTransport::class, $this->app->make(ClaudeTransportInterface::class));
+        $this->assertInstanceOf(SidecarTransport::class, $manager->driver());
     }
 }

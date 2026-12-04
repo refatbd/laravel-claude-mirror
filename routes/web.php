@@ -79,6 +79,10 @@ $registerRoutes = static function () use (
         ->where('path', '.*')
         ->withoutMiddleware($statelessSkip);
 
+    Route::any('/__claude_assets_proxy/{path?}', [ClaudeBrowserProxyController::class, 'assetsProxy'])
+        ->where('path', '.*')
+        ->withoutMiddleware($statelessSkip);
+
     if (config('claude-mirror.features.api_proxy', true)) {
         $apiMiddleware = (array) config('claude-mirror.routes.api_middleware', []);
 

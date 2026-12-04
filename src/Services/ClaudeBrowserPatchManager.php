@@ -140,6 +140,9 @@ class ClaudeBrowserPatchManager
           }
           return localOrigin + ucPrefix + parsed.pathname + parsed.search + parsed.hash;
         }
+        if (host === 'assets-proxy.anthropic.com') {
+          return localOrigin + '/__claude_assets_proxy' + parsed.pathname + parsed.search + parsed.hash;
+        }
         if (host === 'claude.ai' || host.endsWith('.claude.ai')) {
           var isWs = parsed.protocol === 'wss:' || parsed.protocol === 'ws:';
           var targetOrigin = isWs ? localWs : localOrigin;

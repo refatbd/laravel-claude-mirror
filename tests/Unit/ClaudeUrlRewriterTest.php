@@ -23,6 +23,15 @@ class ClaudeUrlRewriterTest extends TestCase
         $this->assertStringContainsString('http://127.0.0.1:8000/__claude_frame/abc-123/code/artifact/1', $output);
     }
 
+    public function test_rewrites_assets_proxy_anthropic_origin(): void
+    {
+        $rewriter = new ClaudeUrlRewriter();
+        $html = '<link id="platform-files" rel="preload" href="https://assets-proxy.anthropic.com/claude-ai/v2/assets/v1/shell-files.json">';
+        $out = $rewriter->rewriteText($html, 'https://mirror.example.com', 'text/html');
+
+        $this->assertStringContainsString('https://mirror.example.com/__claude_assets_proxy/claude-ai/v2/assets/v1/shell-files.json', $out);
+    }
+
     public function test_rewrites_artifact_urls_in_subdomain_mode_and_applies_base_path(): void
     {
         config()->set('claude-mirror.artifacts.usercontent_domain', 'usercontent.example.com');

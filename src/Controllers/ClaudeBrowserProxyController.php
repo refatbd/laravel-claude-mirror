@@ -42,6 +42,16 @@ class ClaudeBrowserProxyController extends Controller
         return response('', 204, ['Cache-Control' => 'no-store']);
     }
 
+    public function assetsProxy(Request $request, string $path = ''): Response
+    {
+        if (!$this->guardRequest($request)) {
+            abort(404);
+        }
+
+        $targetPath = '/' . ltrim($path, '/');
+        return $this->forwardBrowserRequest($request, 'https://assets-proxy.anthropic.com', $targetPath, false, true);
+    }
+
     public function usercontent(Request $request, string $path = ''): Response
     {
         if (!$this->guardRequest($request)) {

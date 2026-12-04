@@ -121,6 +121,11 @@ class ClaudeUrlRewriter
         $body = preg_replace('#https://(?:www\.)?claudeusercontent\.com#i', $ucTarget, $body) ?? $body;
         $body = preg_replace('#https:\\\\/\\\\/(?:www\.)?claudeusercontent\.com#i', $escapedUcTarget, $body) ?? $body;
 
+        $assetsProxyTarget = $origin . '/__claude_assets_proxy';
+        $escapedAssetsProxyTarget = str_replace('/', '\\/', $assetsProxyTarget);
+        $body = preg_replace('#https://assets-proxy\.anthropic\.com#i', $assetsProxyTarget, $body) ?? $body;
+        $body = preg_replace('#https:\\\\/\\\\/assets-proxy\.anthropic\.com#i', $escapedAssetsProxyTarget, $body) ?? $body;
+
         return $body;
     }
 

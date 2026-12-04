@@ -25,6 +25,7 @@ use Refatbd\LaravelClaudeMirror\Services\MirrorCache;
 use Refatbd\LaravelClaudeMirror\Services\SecurityService;
 use Refatbd\LaravelClaudeMirror\Services\Transport\GuzzleTransport;
 use Refatbd\LaravelClaudeMirror\Services\Transport\SidecarTransport;
+use Refatbd\LaravelClaudeMirror\Services\Transport\TransportManager;
 
 class ClaudeMirrorServiceProvider extends ServiceProvider
 {
@@ -41,13 +42,12 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
         $this->app->singleton(ClaudeTokenInputParser::class, fn () => new ClaudeTokenInputParser());
         $this->app->singleton(GuzzleTransport::class, fn () => new GuzzleTransport());
         $this->app->singleton(SidecarTransport::class, fn () => new SidecarTransport());
+        $this->app->singleton(TransportManager::class, fn ($app) => new TransportManager(
+            $app->make(GuzzleTransport::class),
+            $app->make(SidecarTransport::class)
+        ));
 
-        $this->app->bind(ClaudeTransportInterface::class, function ($app): ClaudeTransportInterface {
-            $driver = strtolower(trim((string) config('claude-mirror.transport.driver', 'guzzle')));
-            return $driver === 'sidecar'
-                ? $app->make(SidecarTransport::class)
-                : $app->make(GuzzleTransport::class);
-        });
+        $this->app->bind(ClaudeTransportInterface::class, fn ($app) => $app->make(TransportManager::class));
 
         $this->app->bind(ClaudeClient::class, fn ($app) => new ClaudeClient(
             $app->make(ClaudeTransportInterface::class)
