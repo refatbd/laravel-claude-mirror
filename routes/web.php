@@ -9,8 +9,10 @@ use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Route;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
 use Refatbd\LaravelClaudeMirror\ClaudeMirror;
+use Refatbd\LaravelClaudeMirror\Controllers\AdminController;
 use Refatbd\LaravelClaudeMirror\Controllers\ClaudeApiProxyController;
 use Refatbd\LaravelClaudeMirror\Controllers\ClaudeBrowserProxyController;
+use Refatbd\LaravelClaudeMirror\Http\Middleware\AuthorizeAdmin;
 use Refatbd\LaravelClaudeMirror\Http\Middleware\PrepareClaudeMirrorRuntime;
 
 if (!ClaudeMirror::$registersRoutes || !config('claude-mirror.enabled', true)) {
@@ -23,6 +25,8 @@ $edgeApiPrefix = trim((string) config('claude-mirror.routes.edge_api_prefix', 'e
 $nextPrefix = trim((string) config('claude-mirror.routes.next_prefix', '_next'), '/');
 $assetsPrefix = trim((string) config('claude-mirror.routes.assets_prefix', 'assets'), '/');
 $browserPrefix = trim((string) config('claude-mirror.routes.browser_prefix', ''), '/');
+$adminPrefix = trim((string) config('claude-mirror.routes.admin_prefix', 'claude-mirror/admin'), '/');
+$healthPath = trim((string) config('claude-mirror.routes.health_path', 'claude-mirror/health'), '/');
 $ucPrefix = trim((string) config('claude-mirror.artifacts.usercontent_prefix', '__claude_usercontent'), '/');
 $framePrefix = trim((string) config('claude-mirror.artifacts.frame_prefix', '__claude_frame'), '/');
 
@@ -40,10 +44,37 @@ $registerRoutes = static function () use (
     $nextPrefix,
     $assetsPrefix,
     $browserPrefix,
+    $adminPrefix,
+    $healthPath,
     $ucPrefix,
     $framePrefix,
     $statelessSkip
 ): void {
+    if (config('claude-mirror.features.health', true)) {
+        Route::get('/' . $healthPath, [AdminController::class, 'health'])
+            ->withoutMiddleware($statelessSkip);
+    }
+
+    if (config('claude-mirror.features.admin', true)) {
+        $adminMiddleware = (array) config('claude-mirror.routes.admin_middleware', []);
+
+        Route::prefix('/' . $adminPrefix)->middleware($adminMiddleware)->group(function (): void {
+            Route::get('/login', [AdminController::class, 'showLogin']);
+            Route::post('/login', [AdminController::class, 'login']);
+            Route::post('/logout', [AdminController::class, 'logout']);
+
+            Route::middleware([AuthorizeAdmin::class])->group(function (): void {
+                Route::get('/', [AdminController::class, 'index']);
+                Route::post('/tokens', [AdminController::class, 'storeToken']);
+                Route::post('/tokens/{id}/test', [AdminController::class, 'testToken'])->whereNumber('id');
+                Route::post('/tokens/{id}/org', [AdminController::class, 'switchOrg'])->whereNumber('id');
+                Route::delete('/tokens/{id}', [AdminController::class, 'deleteToken'])->whereNumber('id');
+                Route::post('/settings', [AdminController::class, 'saveSettings']);
+                Route::post('/failures/clear', [AdminController::class, 'clearFailures']);
+            });
+        });
+    }
+
     Route::any('/__claude_noop/{path?}', [ClaudeBrowserProxyController::class, 'noop'])
         ->where('path', '.*')
         ->withoutMiddleware($statelessSkip);
