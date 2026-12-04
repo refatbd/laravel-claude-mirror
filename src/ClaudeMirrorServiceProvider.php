@@ -84,6 +84,10 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
             $this->loadRoutesFrom(__DIR__ . '/../routes/web.php');
         }
 
+        if (ClaudeMirror::$runsMigrations) {
+            $this->loadMigrationsFrom(__DIR__ . '/../database/migrations');
+        }
+
         if ($this->app->runningInConsole()) {
             $this->publishes([
                 __DIR__ . '/../config/claude-mirror.php' => config_path('claude-mirror.php'),
@@ -96,10 +100,6 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
             $this->publishes([
                 __DIR__ . '/../resources/deploy' => base_path('deploy/claude-mirror'),
             ], 'claude-mirror-deploy');
-
-            if (ClaudeMirror::$runsMigrations) {
-                $this->loadMigrationsFrom(__DIR__ . '/../database/migrations');
-            }
 
             $this->commands([
                 InstallCommand::class,
