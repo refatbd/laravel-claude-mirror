@@ -1,0 +1,8 @@
+claude.example.com {
+    root * /var/www/YOUR_APP/public
+    encode zstd gzip
+    php_fastcgi unix//run/php/php8.3-fpm.sock {
+        flush_interval -1
+    }
+    file_server
+}

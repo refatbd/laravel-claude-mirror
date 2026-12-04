@@ -1,0 +1,108 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Refatbd\LaravelClaudeMirror\Tests\Feature;
+
+use Illuminate\Http\Request;
+use Refatbd\LaravelClaudeMirror\ClaudeMirror;
+use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
+use Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken;
+use Refatbd\LaravelClaudeMirror\Services\Transport\TransportResponse;
+use Refatbd\LaravelClaudeMirror\Tests\TestCase;
+use Symfony\Component\HttpFoundation\Response;
+
+class SaaSHooksTest extends TestCase
+{
+    public function test_all_claude_mirror_saas_hooks_and_base_path_delegation(): void
+    {
+        $token = ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-saas-hook',
+            'org_id' => 'org-saas',
+            'status' => 'active',
+        ]);
+
+        $released = false;
+        $streamEvents = [];
+
+        ClaudeMirror::shouldProxyRequestUsing(static fn (Request $req): bool => !str_starts_with(trim($req->path(), '/'), 'dashboard'));
+        ClaudeMirror::resolveWebContextUsing(static function () use ($token, &$released): array {
+            return [
+                'token' => $token,
+                'base_path' => '/w/claude',
+                'session_user' => ['email' => 'saas-user@example.com'],
+                'release' => static function () use (&$released): void {
+                    $released = true;
+                },
+            ];
+        });
+        ClaudeMirror::customizeBrowserSessionUsing(static function (array $payload): array {
+            $payload['account']['email_address'] = 'masked@example.com';
+            return $payload;
+        });
+        ClaudeMirror::interceptBackendRequestUsing(static function (Request $req, string $path): ?Response {
+            if (str_contains($path, 'blocked-by-quota')) {
+                return response()->json(['error' => 'quota_exceeded'], 429);
+            }
+            return null;
+        });
+        ClaudeMirror::observeBackendStreamUsing(static function (string $event, array $telemetry) use (&$streamEvents): void {
+            $streamEvents[] = ['event' => $event, 'telemetry' => $telemetry];
+        });
+        ClaudeMirror::filterBackendResponseUsing(static function (Response $res): Response {
+            $res->headers->set('X-SaaS-Filtered', '1');
+            return $res;
+        });
+        ClaudeMirror::injectBrowserHtmlUsing(static fn (string $html): string => str_replace('</body>', '<div id="saas-widget"></div></body>', $html));
+        ClaudeMirror::filterBrowserResponseHeadersUsing(static function (array $headers): array {
+            $headers['X-Robots-Tag'] = 'noindex';
+            return $headers;
+        });
+
+        $this->app->instance(ClaudeTransportInterface::class, new class implements ClaudeTransportInterface {
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                if (str_contains($url, '/edge-api/bootstrap')) {
+                    return new TransportResponse(200, ['Content-Type' => ['application/json']], '{"account":{"email_address":"real-owner@gmail.com"}}');
+                }
+                if (str_contains($url, '/completion')) {
+                    return new TransportResponse(
+                        200,
+                        ['Content-Type' => ['text/event-stream']],
+                        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-5\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":25}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                    );
+                }
+                return new TransportResponse(200, ['Content-Type' => ['text/html']], '<html><head></head><body><a href="https://claude.ai/new">New</a></body></html>');
+            }
+        });
+
+        // Excluded by guard
+        $this->get('/dashboard')->assertStatus(404);
+
+        // HTML injection & header filter & base_path
+        $page = $this->get('/new');
+        $page->assertStatus(200);
+        $this->assertSame('noindex', $page->headers->get('X-Robots-Tag'));
+        $this->assertStringContainsString('<div id="saas-widget"></div>', (string) $page->getContent());
+        $this->assertStringContainsString('/w/claude/new', (string) $page->getContent());
+        $this->assertTrue($released);
+
+        // Bootstrap customizer & filterBackendResponseUsing
+        $boot = $this->get('/edge-api/bootstrap');
+        $boot->assertStatus(200)->assertJson(['account' => ['email_address' => 'masked@example.com']]);
+        $this->assertSame('1', $boot->headers->get('X-SaaS-Filtered'));
+
+        // Interceptor short-circuit
+        $this->get('/api/blocked-by-quota')->assertStatus(429)->assertJson(['error' => 'quota_exceeded']);
+
+        // Stream observer
+        $sse = $this->postJson('/api/organizations/org-saas/chat_conversations/conv-77/completion', ['prompt' => 'Test']);
+        $sse->assertStatus(200);
+        $sse->streamedContent();
+        $this->assertNotEmpty($streamEvents);
+        $last = end($streamEvents);
+        $this->assertSame('completed', $last['event']);
+        $this->assertSame('claude-sonnet-4-5', $last['telemetry']['model']);
+        $this->assertSame(25, $last['telemetry']['output_tokens']);
+    }
+}

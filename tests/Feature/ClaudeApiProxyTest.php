@@ -1,0 +1,118 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Refatbd\LaravelClaudeMirror\Tests\Feature;
+
+use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
+use Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken;
+use Refatbd\LaravelClaudeMirror\Services\FailureTracker;
+use Refatbd\LaravelClaudeMirror\Services\Transport\TransportResponse;
+use Refatbd\LaravelClaudeMirror\Tests\TestCase;
+
+class ClaudeApiProxyTest extends TestCase
+{
+    public function test_proxies_edge_api_and_streams_sse_completion(): void
+    {
+        ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-sse-token',
+            'org_id' => 'org-111',
+            'status' => 'active',
+        ]);
+
+        $captured = [];
+        $this->app->instance(ClaudeTransportInterface::class, new class($captured) implements ClaudeTransportInterface {
+            public function __construct(private array &$captured) {}
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->captured[] = ['method' => $method, 'url' => $url, 'options' => $options];
+                if (str_contains($url, '/edge-api/bootstrap')) {
+                    return new TransportResponse(200, ['Content-Type' => ['application/json']], '{"account":{"uuid":"acc-1"}}');
+                }
+                return new TransportResponse(
+                    200,
+                    ['Content-Type' => ['text/event-stream; charset=utf-8']],
+                    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-4-1\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                );
+            }
+        });
+
+        $boot = $this->get('/edge-api/bootstrap');
+        $boot->assertStatus(200)->assertJson(['account' => ['uuid' => 'acc-1']]);
+        $this->assertSame('https://claude.ai/edge-api/bootstrap', $captured[0]['url']);
+
+        $sse = $this->postJson('/api/organizations/org-111/chat_conversations/conv-99/completion', [
+            'prompt' => 'Hello',
+        ]);
+        $sse->assertStatus(200);
+        $this->assertSame('https://claude.ai/api/organizations/org-111/chat_conversations/conv-99/completion', $captured[1]['url']);
+        $this->assertTrue($captured[1]['options']['stream']);
+        $content = $sse->streamedContent();
+        $this->assertStringContainsString('content_block_delta', $content);
+        $this->assertStringContainsString('message_stop', $content);
+    }
+
+    public function test_routes_org_scoped_api_requests_to_owning_token(): void
+    {
+        ClaudeMirrorToken::create([
+            'name' => 'Org 1',
+            'session_key' => 'sk-ant-sid01-owner-one',
+            'org_id' => 'org-111',
+            'status' => 'active',
+            'active_requests' => 0,
+        ]);
+
+        ClaudeMirrorToken::create([
+            'name' => 'Org 2',
+            'session_key' => 'sk-ant-sid01-owner-two',
+            'org_id' => 'org-222',
+            'status' => 'active',
+            'active_requests' => 2,
+        ]);
+
+        $captured = [];
+        $this->app->instance(ClaudeTransportInterface::class, new class($captured) implements ClaudeTransportInterface {
+            public function __construct(private array &$captured) {}
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->captured[] = $options;
+                return new TransportResponse(200, ['Content-Type' => ['application/json']], '[]');
+            }
+        });
+
+        $this->get('/api/organizations/org-222/chat_conversations')->assertStatus(200);
+        $this->assertStringContainsString('sessionKey=sk-ant-sid01-owner-two', $captured[0]['headers']['Cookie']);
+    }
+
+    public function test_handles_cloudflare_challenge_gracefully_without_leaking_tokens(): void
+    {
+        $token = ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-cf-secret-xyz',
+            'org_id' => 'org-cf',
+            'status' => 'active',
+        ]);
+
+        $this->app->instance(ClaudeTransportInterface::class, new class implements ClaudeTransportInterface {
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                return new TransportResponse(
+                    403,
+                    ['Content-Type' => ['text/html']],
+                    '<html><title>Just a moment...</title><body>sessionKey=sk-ant-sid01-cf-secret-xyz</body></html>'
+                );
+            }
+        });
+
+        $res = $this->get('/api/organizations');
+        $res->assertStatus(403);
+        $this->assertStringNotContainsString('sk-ant-sid01-cf-secret-xyz', (string) $res->getContent());
+        $this->assertSame('cooldown', $token->fresh()->status);
+
+        $failures = $this->app->make(FailureTracker::class)->recent();
+        $this->assertNotEmpty($failures);
+        $this->assertSame('upstream_cf_or_auth_blocked', $failures[0]['protocolCategory']);
+        $this->assertStringNotContainsString('sk-ant-sid01-cf-secret-xyz', (string) ($failures[0]['summary'] ?? ''));
+    }
+}

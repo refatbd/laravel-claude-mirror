@@ -5,8 +5,14 @@ declare(strict_types=1);
 namespace Refatbd\LaravelClaudeMirror;
 
 use Illuminate\Support\ServiceProvider;
+use Refatbd\LaravelClaudeMirror\Commands\AddTokenCommand;
+use Refatbd\LaravelClaudeMirror\Commands\HealthCheckCommand;
+use Refatbd\LaravelClaudeMirror\Commands\InstallCommand;
+use Refatbd\LaravelClaudeMirror\Commands\ListTokensCommand;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTokenPoolInterface;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
+use Refatbd\LaravelClaudeMirror\Http\Middleware\AuthorizeAdmin;
+use Refatbd\LaravelClaudeMirror\Http\Middleware\PrepareClaudeMirrorRuntime;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeBrowserPatchManager;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeClient;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeStreamObserver;
@@ -63,6 +69,21 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        try {
+            $this->app->make(DynamicConfigService::class)->ensureApplied();
+        } catch (\Throwable) {
+        }
+
+        if ($this->app->bound('router')) {
+            $router = $this->app->make('router');
+            $router->aliasMiddleware('claude-mirror.admin', AuthorizeAdmin::class);
+            $router->aliasMiddleware('claude-mirror.runtime', PrepareClaudeMirrorRuntime::class);
+        }
+
+        if (ClaudeMirror::$registersRoutes) {
+            $this->loadRoutesFrom(__DIR__ . '/../routes/web.php');
+        }
+
         if ($this->app->runningInConsole()) {
             $this->publishes([
                 __DIR__ . '/../config/claude-mirror.php' => config_path('claude-mirror.php'),
@@ -72,9 +93,20 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
                 __DIR__ . '/../database/migrations' => database_path('migrations'),
             ], 'claude-mirror-migrations');
 
+            $this->publishes([
+                __DIR__ . '/../resources/deploy' => base_path('deploy/claude-mirror'),
+            ], 'claude-mirror-deploy');
+
             if (ClaudeMirror::$runsMigrations) {
                 $this->loadMigrationsFrom(__DIR__ . '/../database/migrations');
             }
+
+            $this->commands([
+                InstallCommand::class,
+                AddTokenCommand::class,
+                ListTokensCommand::class,
+                HealthCheckCommand::class,
+            ]);
         }
     }
 }
