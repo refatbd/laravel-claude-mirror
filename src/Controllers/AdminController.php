@@ -23,7 +23,7 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class AdminController extends Controller
 {
-    private const FLASH_COOKIE = 'claude_mirror_admin_flash';
+    public const FLASH_COOKIE = 'claude_mirror_admin_flash';
 
     public function __construct(
         protected ClaudeTokenPoolManager $pool,
@@ -135,9 +135,12 @@ class AdminController extends Controller
         $proxyUrl = trim((string) $request->input('proxy_url', '')) ?: null;
         $skipVerify = $request->boolean('skip_verify', false);
 
-        $orgId = $parsed['org_id'];
-        $planType = 'free';
-        $meta = [];
+        $hash = hash('sha256', $parsed['session_key']);
+        $existing = ClaudeMirrorToken::where('token_hash', $hash)->first();
+
+        $orgId = $parsed['org_id'] ?: $existing?->org_id;
+        $planType = $existing?->plan_type ?: 'free';
+        $meta = is_array($existing?->account_meta) ? $existing->account_meta : [];
 
         if (!$skipVerify) {
             try {
@@ -154,15 +157,14 @@ class AdminController extends Controller
             }
         }
 
-        $hash = hash('sha256', $parsed['session_key']);
         $token = ClaudeMirrorToken::updateOrCreate(
             ['token_hash' => $hash],
             [
-                'name' => trim((string) $request->input('name', '')) ?: 'Claude Account',
+                'name' => trim((string) $request->input('name', '')) ?: ($existing?->name ?: 'Claude Account'),
                 'session_key' => $parsed['session_key'],
-                'cf_clearance' => $cfClearance,
-                'user_agent' => $userAgent,
-                'proxy_url' => $proxyUrl,
+                'cf_clearance' => $cfClearance ?: $existing?->cf_clearance,
+                'user_agent' => $userAgent ?: $existing?->user_agent,
+                'proxy_url' => $proxyUrl ?: $existing?->proxy_url,
                 'org_id' => $orgId,
                 'plan_type' => $planType,
                 'account_meta' => $meta,
@@ -228,8 +230,8 @@ class AdminController extends Controller
         }
 
         $orgId = trim((string) $request->input('org_id', ''));
-        if ($orgId === '') {
-            return $this->redirectWithFlash('error', 'Organization UUID is required.');
+        if ($orgId === '' || preg_match('/^[A-Za-z0-9_-]{1,128}$/', $orgId) !== 1) {
+            return $this->redirectWithFlash('error', 'Invalid organization UUID format.');
         }
 
         $token->org_id = $orgId;

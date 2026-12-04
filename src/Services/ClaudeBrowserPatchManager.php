@@ -93,6 +93,10 @@ class ClaudeBrowserPatchManager
         $framePrefix = '/' . trim((string) config('claude-mirror.artifacts.frame_prefix', '__claude_frame'), '/');
         $ucDomain = trim((string) config('claude-mirror.artifacts.usercontent_domain', ''));
         $frameDomain = trim((string) config('claude-mirror.artifacts.frame_domain', ''));
+        $apiPrefix = '/' . (trim((string) config('claude-mirror.routes.api_prefix', 'api'), '/') ?: 'api');
+        $edgeApiPrefix = '/' . (trim((string) config('claude-mirror.routes.edge_api_prefix', 'edge-api'), '/') ?: 'edge-api');
+        $nextPrefix = '/' . (trim((string) config('claude-mirror.routes.next_prefix', '_next'), '/') ?: '_next');
+        $assetsPrefix = '/' . (trim((string) config('claude-mirror.routes.assets_prefix', 'assets'), '/') ?: 'assets');
 
         $jsonOrigin = json_encode(rtrim($localOrigin, '/'), JSON_UNESCAPED_SLASHES);
         $jsonBasePath = json_encode($normalizedBase, JSON_UNESCAPED_SLASHES);
@@ -102,6 +106,15 @@ class ClaudeBrowserPatchManager
         $jsonUcDomain = json_encode($ucDomain, JSON_UNESCAPED_SLASHES);
         $jsonFrameDomain = json_encode($frameDomain, JSON_UNESCAPED_SLASHES);
         $jsonNoopHosts = json_encode(array_values((array) config('claude-mirror.browser.noop_telemetry_hosts', [])), JSON_UNESCAPED_SLASHES);
+        $jsonPrefixMap = json_encode([
+            '/api' => $apiPrefix,
+            '/edge-api' => $edgeApiPrefix,
+            '/_next' => $nextPrefix,
+            '/assets' => $assetsPrefix,
+            '/images' => '/images',
+            '/fonts' => '/fonts',
+            '/cdn' => '/cdn',
+        ], JSON_UNESCAPED_SLASHES);
 
         return <<<HTML
 <script data-claude-mirror-patch="early">
@@ -115,7 +128,18 @@ class ClaudeBrowserPatchManager
     var ucDomain = {$jsonUcDomain};
     var frameDomain = {$jsonFrameDomain};
     var noopHosts = {$jsonNoopHosts} || [];
+    var prefixMap = {$jsonPrefixMap} || {};
     var localWs = localOrigin.replace(/^http/i, 'ws');
+
+    function mapRootPrefix(path) {
+      for (var up in prefixMap) {
+        if (!Object.prototype.hasOwnProperty.call(prefixMap, up)) continue;
+        if (path === up || path.indexOf(up + '/') === 0 || path.indexOf(up + '?') === 0) {
+          return prefixMap[up] + path.slice(up.length);
+        }
+      }
+      return null;
+    }
 
     function rewriteUrl(u) {
       if (typeof u !== 'string') return u;
@@ -147,21 +171,23 @@ class ClaudeBrowserPatchManager
           var isWs = parsed.protocol === 'wss:' || parsed.protocol === 'ws:';
           var targetOrigin = isWs ? localWs : localOrigin;
           var p = parsed.pathname + parsed.search + parsed.hash;
-          if (!isWs && basePath && p.indexOf('/api/') !== 0 && p.indexOf('/edge-api/') !== 0 && p.indexOf('/_next/') !== 0 && p.indexOf('/assets/') !== 0) {
+          var mappedRoot = !isWs ? mapRootPrefix(p) : null;
+          if (mappedRoot !== null) {
+            return targetOrigin + mappedRoot;
+          }
+          if (!isWs && basePath) {
             return targetOrigin + basePath + p;
           }
           return targetOrigin + p;
         }
       } catch (_e) {}
 
-      if (basePath && u.charAt(0) === '/' && u.charAt(1) !== '/') {
-        if (u.indexOf('/api/') === 0 || u.indexOf('/edge-api/') === 0 || u.indexOf('/_next/') === 0 || u.indexOf('/assets/') === 0) {
-          return localOrigin + u;
+      if (u.charAt(0) === '/' && u.charAt(1) !== '/') {
+        var mappedRel = mapRootPrefix(u);
+        if (mappedRel !== null) {
+          return localOrigin + mappedRel;
         }
-        if (u.indexOf('/new') === 0 || u.indexOf('/chat/') === 0 || u.indexOf('/project/') === 0 || u.indexOf('/artifacts') === 0 || u.indexOf('/recents') === 0 || u.indexOf('/settings') === 0) {
-          return u;
-        }
-        if (u.indexOf(basePath + '/') !== 0 && u !== basePath) {
+        if (basePath && u.indexOf(basePath + '/') !== 0 && u !== basePath && u.indexOf(basePath + '?') !== 0) {
           return basePath + u;
         }
       }
@@ -188,8 +214,8 @@ class ClaudeBrowserPatchManager
                 return input.clone().arrayBuffer().then(function(buf) {
                   base.body = buf;
                   if (init) for (var k in init) base[k] = init[k];
-                  return delegate.call(this, rewritten, base);
-                }.bind(this));
+                  return delegate.apply(window, [rewritten, base]);
+                });
               }
               if (init) for (var k in init) base[k] = init[k];
               input = rewritten;
@@ -197,7 +223,7 @@ class ClaudeBrowserPatchManager
             }
           }
         } catch (_err) {}
-        return delegate.call(this, input, init);
+        return delegate.apply(window, [input, init]);
       };
       try { Object.defineProperty(wrapped, '__claudeMirrorPatch', { value: true }); } catch (_e) {}
       return wrapped;

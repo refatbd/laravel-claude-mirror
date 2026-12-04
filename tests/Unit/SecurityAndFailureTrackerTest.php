@@ -109,5 +109,11 @@ class SecurityAndFailureTrackerTest extends TestCase
         $this->assertSame('usercontent.example.com', config('claude-mirror.artifacts.usercontent_domain'));
         $this->assertSame('frame.example.com', config('claude-mirror.artifacts.frame_domain'));
         $this->assertSame(['claude.example.com', 'app.example.com'], config('claude-mirror.allowed_hosts'));
+
+        // Runtime host config overrides must NOT be clobbered by ensureApplied()
+        config()->set('claude-mirror.admin.key', 'runtime-host-key');
+        $dynamic->ensureApplied();
+        $this->assertSame('runtime-host-key', config('claude-mirror.admin.key'));
+        $this->assertSame('sidecar', config('claude-mirror.transport.driver'));
     }
 }

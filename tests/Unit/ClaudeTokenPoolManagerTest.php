@@ -47,9 +47,49 @@ class ClaudeTokenPoolManagerTest extends TestCase
 
         $client = new ClaudeClient($cfTransport);
 
+        try {
+            $client->fetchOrganizations('sk-ant-sid01-blocked');
+            $this->fail('Expected UpstreamRequestException for 403');
+        } catch (UpstreamRequestException $e) {
+            $this->assertSame(403, $e->getCode());
+        }
+
+        $emptyTransport = new class implements ClaudeTransportInterface {
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                return new TransportResponse(200, ['Content-Type' => ['application/json']], '[]');
+            }
+        };
+
+        $emptyClient = new ClaudeClient($emptyTransport);
         $this->expectException(UpstreamRequestException::class);
-        $this->expectExceptionCode(403);
-        $client->fetchOrganizations('sk-ant-sid01-blocked');
+        $emptyClient->fetchOrganizations('sk-ant-sid01-empty');
+    }
+
+    public function test_routes_secondary_orgs_from_account_meta_and_scores_billing_type(): void
+    {
+        $client = $this->app->make(ClaudeClient::class);
+        $picked = $client->selectPreferredOrganization([
+            ['uuid' => 'org-api', 'capabilities' => ['api']],
+            ['uuid' => 'org-max', 'capabilities' => ['chat'], 'billing_type' => 'stripe_max'],
+        ]);
+        $this->assertSame('org-max', $picked['uuid']);
+
+        $token = ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-multi-org',
+            'org_id' => 'org-primary',
+            'account_meta' => ['organizations' => [
+                ['uuid' => 'org-primary', 'name' => 'Primary'],
+                ['uuid' => 'org-secondary', 'name' => 'Secondary'],
+            ]],
+            'status' => 'active',
+        ]);
+
+        $pool = $this->app->make(ClaudeTokenPoolManager::class);
+        $resolved = $pool->acquire(null, 'org-secondary');
+        $this->assertNotNull($resolved);
+        $this->assertSame($token->id, $resolved->id);
+        $pool->release($resolved, true);
     }
 
     public function test_token_pool_routes_by_org_id_and_handles_cooldown_failover(): void

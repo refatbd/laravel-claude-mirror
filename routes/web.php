@@ -30,13 +30,22 @@ $healthPath = trim((string) config('claude-mirror.routes.health_path', 'claude-m
 $ucPrefix = trim((string) config('claude-mirror.artifacts.usercontent_prefix', '__claude_usercontent'), '/');
 $framePrefix = trim((string) config('claude-mirror.artifacts.frame_prefix', '__claude_frame'), '/');
 
-$statelessSkip = [
+$csrfMiddleware = array_values(array_filter([
+    VerifyCsrfToken::class,
+    class_exists(\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class)
+        ? \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class
+        : null,
+    class_exists(\Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class)
+        ? \Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class
+        : null,
+]));
+
+$statelessSkip = array_merge([
     StartSession::class,
     EncryptCookies::class,
     AddQueuedCookiesToResponse::class,
     ShareErrorsFromSession::class,
-    VerifyCsrfToken::class,
-];
+], $csrfMiddleware);
 
 $registerRoutes = static function () use (
     $apiPrefix,
@@ -48,6 +57,7 @@ $registerRoutes = static function () use (
     $healthPath,
     $ucPrefix,
     $framePrefix,
+    $csrfMiddleware,
     $statelessSkip
 ): void {
     if (config('claude-mirror.features.health', true)) {
@@ -86,7 +96,7 @@ $registerRoutes = static function () use (
     if (config('claude-mirror.features.api_proxy', true)) {
         $apiMiddleware = (array) config('claude-mirror.routes.api_middleware', []);
 
-        Route::middleware($apiMiddleware)->withoutMiddleware([VerifyCsrfToken::class])->group(function () use ($apiPrefix, $edgeApiPrefix): void {
+        Route::middleware($apiMiddleware)->withoutMiddleware($csrfMiddleware)->group(function () use ($apiPrefix, $edgeApiPrefix): void {
             Route::any('/' . $edgeApiPrefix . '/{path?}', [ClaudeApiProxyController::class, 'proxyEdgeApi'])
                 ->where('path', '.*');
             Route::any('/' . $apiPrefix . '/{path?}', [ClaudeApiProxyController::class, 'proxyApi'])
@@ -116,7 +126,7 @@ $registerRoutes = static function () use (
         }
 
         // Catch-all Claude Web UI proxy (/, /new, /chat/{id}, /project/{id}, /artifacts, /settings)
-        Route::middleware($webMiddleware)->withoutMiddleware([VerifyCsrfToken::class])->group(function () use ($browserPrefix): void {
+        Route::middleware($webMiddleware)->withoutMiddleware($csrfMiddleware)->group(function () use ($browserPrefix): void {
             $pattern = $browserPrefix !== '' ? '/' . $browserPrefix . '/{path?}' : '/{path?}';
             Route::any($pattern, [ClaudeBrowserProxyController::class, 'proxy'])
                 ->where('path', '.*');

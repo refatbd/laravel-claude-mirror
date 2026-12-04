@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Refatbd\LaravelClaudeMirror;
 
+use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Support\ServiceProvider;
+use Refatbd\LaravelClaudeMirror\Controllers\AdminController;
 use Refatbd\LaravelClaudeMirror\Commands\AddTokenCommand;
 use Refatbd\LaravelClaudeMirror\Commands\HealthCheckCommand;
 use Refatbd\LaravelClaudeMirror\Commands\InstallCommand;
@@ -73,6 +75,18 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
             $this->app->make(DynamicConfigService::class)->ensureApplied();
         } catch (\Throwable) {
         }
+
+        $unencryptedCookies = [
+            SecurityService::AFFINITY_COOKIE,
+            SecurityService::ADMIN_COOKIE,
+            AdminController::FLASH_COOKIE,
+        ];
+        if (method_exists(EncryptCookies::class, 'except')) {
+            EncryptCookies::except($unencryptedCookies);
+        }
+        $this->app->afterResolving(EncryptCookies::class, static function (EncryptCookies $middleware) use ($unencryptedCookies): void {
+            $middleware->disableFor($unencryptedCookies);
+        });
 
         if ($this->app->bound('router')) {
             $router = $this->app->make('router');

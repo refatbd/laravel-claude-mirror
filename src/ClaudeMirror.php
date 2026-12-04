@@ -150,4 +150,19 @@ class ClaudeMirror
     {
         return static::$browserResponseHeadersFilter;
     }
+
+    public static function resetHooks(): void
+    {
+        static::$runsMigrations = true;
+        static::$registersRoutes = true;
+        static::$adminAuthorizer = null;
+        static::$proxyRequestGuard = null;
+        static::$webContextResolver = null;
+        static::$browserSessionCustomizer = null;
+        static::$backendRequestInterceptor = null;
+        static::$backendStreamObserver = null;
+        static::$backendResponseFilter = null;
+        static::$browserHtmlInjector = null;
+        static::$browserResponseHeadersFilter = null;
+    }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Refatbd\LaravelClaudeMirror\Tests\Feature;
 
+use Illuminate\Http\UploadedFile;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
 use Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken;
 use Refatbd\LaravelClaudeMirror\Services\FailureTracker;
@@ -114,5 +115,57 @@ class ClaudeApiProxyTest extends TestCase
         $this->assertNotEmpty($failures);
         $this->assertSame('upstream_cf_or_auth_blocked', $failures[0]['protocolCategory']);
         $this->assertStringNotContainsString('sk-ant-sid01-cf-secret-xyz', (string) ($failures[0]['summary'] ?? ''));
+    }
+
+    public function test_handles_302_login_redirect_with_cooldown_and_json_error(): void
+    {
+        $token = ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-expired-302',
+            'org_id' => 'org-302',
+            'status' => 'active',
+        ]);
+
+        $this->app->instance(ClaudeTransportInterface::class, new class implements ClaudeTransportInterface {
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                return new TransportResponse(
+                    302,
+                    ['Location' => ['https://claude.ai/login?returnTo=/new']],
+                    ''
+                );
+            }
+        });
+
+        $res = $this->get('/api/organizations');
+        $res->assertStatus(502)
+            ->assertJson(['code' => 'upstream_cf_or_auth_blocked']);
+        $this->assertSame('cooldown', $token->fresh()->status);
+    }
+
+    public function test_rebuilds_multipart_file_upload_when_raw_body_is_empty(): void
+    {
+        ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-upload-test',
+            'org_id' => 'org-up',
+            'status' => 'active',
+        ]);
+
+        $captured = [];
+        $this->app->instance(ClaudeTransportInterface::class, new class($captured) implements ClaudeTransportInterface {
+            public function __construct(private array &$captured) {}
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->captured[] = $options;
+                return new TransportResponse(200, ['Content-Type' => ['application/json']], '{"file_uuid":"file-999"}');
+            }
+        });
+
+        $file = UploadedFile::fake()->create('spec.pdf', 4, 'application/pdf');
+        $res = $this->post('/api/organizations/org-up/upload', ['file' => $file]);
+
+        $res->assertStatus(200)->assertJson(['file_uuid' => 'file-999']);
+        $this->assertStringContainsString('multipart/form-data; boundary=', (string) ($captured[0]['headers']['Content-Type'] ?? ''));
+        $this->assertStringContainsString('spec.pdf', (string) ($captured[0]['body'] ?? ''));
     }
 }

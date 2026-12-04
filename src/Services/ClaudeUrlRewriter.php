@@ -34,13 +34,24 @@ class ClaudeUrlRewriter
         return $this->scrubSecrets($rewritten);
     }
 
-    public function scrubSecrets(string $text): string
+    public static function scrubSecretTokens(string $text): string
     {
         if ($text === '') {
             return $text;
         }
 
-        return preg_replace('/sk-ant-sid[A-Za-z0-9_-]+/i', '[REDACTED]', $text) ?? $text;
+        $clean = preg_replace('/sk-ant-sid[A-Za-z0-9_-]+/i', '[REDACTED]', $text) ?? $text;
+        $clean = preg_replace('/sk-ant-api[A-Za-z0-9_-]+/i', '[REDACTED_API_KEY]', $clean) ?? $clean;
+        $clean = preg_replace('/(cf_clearance\s*[=:]\s*)(?!\[REDACTED)[^\s;,"\'&]+/i', '$1[REDACTED_CF]', $clean) ?? $clean;
+        $clean = preg_replace('/(sessionKey\s*[=:]\s*)(?!\[REDACTED)[^\s;,"\'&]+/i', '$1[REDACTED_SESSION_KEY]', $clean) ?? $clean;
+        $clean = preg_replace('/(Bearer\s+)(?!\[REDACTED)[A-Za-z0-9._-]+/i', '$1[REDACTED_TOKEN]', $clean) ?? $clean;
+
+        return $clean;
+    }
+
+    public function scrubSecrets(string $text): string
+    {
+        return self::scrubSecretTokens($text);
     }
 
     protected function normalizeBasePath(string $basePath): string
@@ -60,19 +71,21 @@ class ClaudeUrlRewriter
         $escapedRoot = str_replace('/', '\\/', $localRoot);
         $escapedWs = str_replace('/', '\\/', $wsOrigin);
 
-        if ($normalizedBase !== '') {
-            $rootApiPaths = $this->rootApiPrefixesRegex();
-            $body = preg_replace(
-                '#https://(?:[a-z0-9-]+\.)*claude\.ai/(?=' . $rootApiPaths . '(?:/|$|\?))#i',
-                $origin . '/',
-                $body
-            ) ?? $body;
-            $body = preg_replace(
-                '#https:\\\\/\\\\/(?:[a-z0-9-]+\.)*claude\.ai\\\\/(?=' . $rootApiPaths . '(?:\\\\/|$|\?))#i',
-                $escapedOrigin . '\\/',
-                $body
-            ) ?? $body;
-        }
+        $prefixMap = $this->upstreamToLocalPrefixMap();
+        $body = preg_replace_callback(
+            '#https://(?:[a-z0-9-]+\.)*claude\.ai/(api|edge-api|_next|assets|images|fonts|cdn)(?=/|\?|\#|"|\'|\\\\|\s|$)#i',
+            static fn (array $m): string => $origin . '/' . ($prefixMap[strtolower($m[1])] ?? strtolower($m[1])),
+            $body
+        ) ?? $body;
+
+        $body = preg_replace_callback(
+            '#https:\\\\/\\\\/(?:[a-z0-9-]+\.)*claude\.ai\\\\/(api|edge-api|_next|assets|images|fonts|cdn)(?=\\\\/|\?|\#|"|\'|\\\\|\s|$)#i',
+            static function (array $m) use ($escapedOrigin, $prefixMap): string {
+                $localPrefix = $prefixMap[strtolower($m[1])] ?? strtolower($m[1]);
+                return $escapedOrigin . '\\/' . str_replace('/', '\\/', $localPrefix);
+            },
+            $body
+        ) ?? $body;
 
         $body = preg_replace('#https://(?:[a-z0-9-]+\.)*claude\.ai#i', $localRoot, $body) ?? $body;
         $body = preg_replace('#wss://(?:[a-z0-9-]+\.)*claude\.ai#i', $wsOrigin, $body) ?? $body;
@@ -148,23 +161,19 @@ class ClaudeUrlRewriter
         return $body;
     }
 
-    protected function rootApiPrefixesRegex(): string
+    /**
+     * @return array<string, string>
+     */
+    protected function upstreamToLocalPrefixMap(): array
     {
-        $prefixes = [
-            trim((string) config('claude-mirror.routes.api_prefix', 'api'), '/'),
-            trim((string) config('claude-mirror.routes.edge_api_prefix', 'edge-api'), '/'),
-            trim((string) config('claude-mirror.routes.next_prefix', '_next'), '/'),
-            trim((string) config('claude-mirror.routes.assets_prefix', 'assets'), '/'),
-            'images',
-            'fonts',
-            'cdn',
+        return [
+            'api' => trim((string) config('claude-mirror.routes.api_prefix', 'api'), '/') ?: 'api',
+            'edge-api' => trim((string) config('claude-mirror.routes.edge_api_prefix', 'edge-api'), '/') ?: 'edge-api',
+            '_next' => trim((string) config('claude-mirror.routes.next_prefix', '_next'), '/') ?: '_next',
+            'assets' => trim((string) config('claude-mirror.routes.assets_prefix', 'assets'), '/') ?: 'assets',
+            'images' => 'images',
+            'fonts' => 'fonts',
+            'cdn' => 'cdn',
         ];
-
-        $quoted = array_map(
-            static fn (string $p): string => preg_quote($p, '#'),
-            array_values(array_filter(array_unique($prefixes)))
-        );
-
-        return implode('|', $quoted);
     }
 }

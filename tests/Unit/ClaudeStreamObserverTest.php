@@ -14,14 +14,16 @@ class ClaudeStreamObserverTest extends TestCase
         $observer = new ClaudeStreamObserver('conv-123');
 
         $part1 = "event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-opus-4-1\",\"usage\":{\"input_tokens\":42}}}\r\n\r\n";
-        $part2 = "event: content_block_delta\r\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel";
-        $part3 = "lo world!\"}}\r\n\r\nevent: message_delta\r\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":17}}\r\n\r\n";
-        $part4 = "event: title\r\ndata: {\"type\":\"title\",\"title\":\"Greeting Chat\"}\r\n\r\nevent: message_stop\r\ndata: {\"type\":\"message_stop\"}\r\n\r\n";
+        $part2 = "event: content_block_delta\r";
+        $part3 = "\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello world!\"}}\r\n\r\n";
+        $part4 = "event: message_delta\r\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":17}}\r\n\r\n";
+        $part5 = "event: title\r\ndata: {\"type\":\"title\",\"title\":\"Greeting Chat\"}\r\n\r\nevent: message_stop\r\ndata: {\"type\":\"message_stop\"}\r\n\r\n";
 
         $observer->feed($part1);
         $observer->feed($part2);
         $observer->feed($part3);
         $observer->feed($part4);
+        $observer->feed($part5);
 
         $result = $observer->finish();
 
@@ -45,9 +47,9 @@ class ClaudeStreamObserverTest extends TestCase
 
         $abruptObserver = new ClaudeStreamObserver('conv-eof');
         $abruptObserver->feed("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-5\"}}\n\n");
-        $eofResult = $abruptObserver->finish(true, 'upstream reset');
+        $eofResult = $abruptObserver->finish();
 
         $this->assertSame('failed', $eofResult['event']);
-        $this->assertSame('upstream reset', $eofResult['telemetry']['error']);
+        $this->assertSame('Upstream stream ended before message_stop', $eofResult['telemetry']['error']);
     }
 }

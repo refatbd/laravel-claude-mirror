@@ -32,6 +32,19 @@ class ClaudeUrlRewriterTest extends TestCase
         $this->assertStringContainsString('https://mirror.example.com/__claude_assets_proxy/claude-ai/v2/assets/v1/shell-files.json', $out);
     }
 
+    public function test_rewrites_upstream_api_prefixes_to_configured_custom_local_prefixes(): void
+    {
+        config()->set('claude-mirror.routes.api_prefix', 'claude-api');
+        config()->set('claude-mirror.routes.edge_api_prefix', 'claude-edge');
+
+        $rewriter = new ClaudeUrlRewriter();
+        $input = '{"a":"https://claude.ai/api/organizations","e":"https://claude.ai/edge-api/bootstrap"}';
+        $out = $rewriter->rewriteText($input, 'https://app.example.com', 'application/json', '/w/claude');
+
+        $this->assertStringContainsString('https://app.example.com/claude-api/organizations', $out);
+        $this->assertStringContainsString('https://app.example.com/claude-edge/bootstrap', $out);
+    }
+
     public function test_rewrites_artifact_urls_in_subdomain_mode_and_applies_base_path(): void
     {
         config()->set('claude-mirror.artifacts.usercontent_domain', 'usercontent.example.com');

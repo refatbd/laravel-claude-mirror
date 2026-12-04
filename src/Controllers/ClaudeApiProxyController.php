@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Refatbd\LaravelClaudeMirror\Controllers;
 
+use GuzzleHttp\Psr7\MultipartStream;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Refatbd\LaravelClaudeMirror\ClaudeMirror;
@@ -16,6 +17,7 @@ use Refatbd\LaravelClaudeMirror\Services\ClaudeTokenPoolManager;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeUrlRewriter;
 use Refatbd\LaravelClaudeMirror\Services\FailureTracker;
 use Refatbd\LaravelClaudeMirror\Services\SecurityService;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -88,7 +90,7 @@ class ClaudeApiProxyController extends Controller
         $upstreamOrigin = rtrim((string) config('claude-mirror.upstream', 'https://claude.ai'), '/');
         $targetUrl = $this->resolveUpstreamTargetUrl($upstreamOrigin, $upstreamPath, $request, $ctx);
         $headers = $this->buildUpstreamHeaders($request, $ctx, $upstreamOrigin, $upstreamPath, $orgId);
-        $body = in_array($request->method(), ['GET', 'HEAD'], true) ? null : (string) $request->getContent();
+        $body = $this->resolveRequestBodyAndHeaders($request, $headers);
         $isCompletionStream = str_ends_with($upstreamPath, '/completion')
             || str_contains(strtolower((string) $request->headers->get('Accept', '')), 'text/event-stream');
 
@@ -100,34 +102,41 @@ class ClaudeApiProxyController extends Controller
                 'stream' => $isCompletionStream,
             ]);
         } catch (\Throwable $e) {
-            $this->failures->record('upstream_transport_error', null, 'transport_error', $e->getMessage());
-            $this->notifyStreamObserver('failed', ['conversation_id' => $conversationId, 'error' => $e->getMessage()], $request, $upstreamPath, $ctx);
-            $this->releaseClaudeProxyContext($ctx, false, 502, $e->getMessage());
+            $safeErr = $this->rewriter->scrubSecrets($e->getMessage());
+            $this->failures->record('upstream_transport_error', null, 'transport_error', $safeErr);
+            $this->notifyStreamObserver('failed', ['conversation_id' => $conversationId, 'error' => $safeErr], $request, $upstreamPath, $ctx);
+            $this->releaseClaudeProxyContext($ctx, false, 502, $safeErr);
             return response()->json(['error' => 'Upstream Claude connection failed'], 502);
         }
 
         $status = $upstream->statusCode();
         $contentType = $upstream->headerLine('Content-Type') ?: 'application/json';
 
-        if ($status < 400 && stripos($contentType, 'text/event-stream') !== false) {
+        if ($status < 300 && stripos($contentType, 'text/event-stream') !== false) {
             return $this->streamResponse($upstream, $request, $upstreamPath, $conversationId, $ctx);
         }
 
         $rawBody = $upstream->body();
         $localOrigin = $this->security->resolveOrigin($request);
         $basePath = (string) ($ctx['base_path'] ?? '');
+        $isRedirect = $status >= 300 && $status < 400;
 
-        if ($status >= 400 || ($status === 302 && str_contains(strtolower($upstream->headerLine('Location')), 'login'))) {
-            $category = $status === 401 ? 'upstream_unauthorized' : ($status === 429 ? 'upstream_rate_limited' : ($status === 403 || $status === 302 ? 'upstream_cf_or_auth_blocked' : 'upstream_http_' . $status));
-            $this->failures->record('upstream_http_' . $status, null, $category, $rawBody);
+        if ($status >= 400 || $isRedirect) {
+            $category = $status === 401
+                ? 'upstream_unauthorized'
+                : ($status === 429
+                    ? 'upstream_rate_limited'
+                    : ($status === 403 || $isRedirect ? 'upstream_cf_or_auth_blocked' : 'upstream_http_' . $status));
+            $diagSummary = $rawBody !== '' ? $rawBody : ('Redirect to ' . $upstream->headerLine('Location'));
+            $this->failures->record('upstream_http_' . $status, null, $category, $diagSummary);
             $this->releaseClaudeProxyContext($ctx, false, $status, 'Upstream returned HTTP ' . $status);
 
             $safeBody = $this->rewriter->scrubSecrets($rawBody);
-            if (stripos($contentType, 'text/html') !== false) {
+            if ($isRedirect || stripos($contentType, 'text/html') !== false || (stripos($contentType, 'json') === false && $safeBody === '')) {
                 return response()->json([
                     'error' => 'Upstream Claude request blocked or challenged (HTTP ' . $status . ').',
                     'code' => $category,
-                ], $status === 302 ? 502 : $status);
+                ], $isRedirect ? 502 : $status);
             }
 
             return response($safeBody, $status, ['Content-Type' => $contentType, 'Cache-Control' => 'no-store']);
@@ -190,9 +199,13 @@ class ClaudeApiProxyController extends Controller
             $errMsg = null;
 
             try {
-                $upstream->readStreamChunks(function (string $chunk) use ($observer): void {
+                $upstream->readStreamChunks(function (string $chunk) use ($observer, $request, $upstreamPath, $ctx): void {
                     $safeChunk = $this->rewriter->scrubSecrets($chunk);
+                    $beforeEvents = $observer->eventCount();
                     $observer->feed($safeChunk);
+                    if ($observer->eventCount() > $beforeEvents) {
+                        $this->notifyStreamObserver('delta', $observer->telemetry(), $request, $upstreamPath, $ctx);
+                    }
                     echo $safeChunk;
                     if (ob_get_level() > 0) {
                         @ob_flush();
@@ -201,7 +214,7 @@ class ClaudeApiProxyController extends Controller
                 });
             } catch (\Throwable $e) {
                 $hadError = true;
-                $errMsg = $e->getMessage();
+                $errMsg = $this->rewriter->scrubSecrets($e->getMessage());
             } finally {
                 $result = $observer->finish($hadError, $errMsg);
                 $this->notifyStreamObserver($result['event'], $result['telemetry'], $request, $upstreamPath, $ctx);
@@ -235,5 +248,92 @@ class ClaudeApiProxyController extends Controller
         return str_starts_with($clean, '/api/bootstrap')
             || str_starts_with($clean, '/edge-api/bootstrap')
             || str_starts_with($clean, '/api/account');
+    }
+
+    /**
+     * @param array<string, string> $headers
+     */
+    protected function resolveRequestBodyAndHeaders(Request $request, array &$headers): ?string
+    {
+        if (in_array($request->method(), ['GET', 'HEAD'], true)) {
+            return null;
+        }
+
+        $raw = (string) $request->getContent();
+        if ($raw !== '') {
+            return $raw;
+        }
+
+        $files = $request->allFiles();
+        $fields = $request->request->all();
+        $isMultipartHeader = stripos((string) $request->headers->get('Content-Type', ''), 'multipart/form-data') !== false;
+
+        if ($files === [] && (!$isMultipartHeader || $fields === [])) {
+            return $raw;
+        }
+
+        $elements = [];
+        $appendField = static function (string $name, mixed $value) use (&$appendField, &$elements): void {
+            if (is_array($value)) {
+                foreach ($value as $k => $sub) {
+                    $appendField($name . '[' . $k . ']', $sub);
+                }
+                return;
+            }
+            if ($value instanceof UploadedFile) {
+                return;
+            }
+            $elements[] = [
+                'name' => $name,
+                'contents' => (string) $value,
+            ];
+        };
+
+        foreach ($fields as $key => $value) {
+            $appendField((string) $key, $value);
+        }
+
+        $appendFile = static function (string $name, mixed $file) use (&$appendFile, &$elements): void {
+            if (is_array($file)) {
+                foreach ($file as $k => $sub) {
+                    $appendFile($name . '[' . $k . ']', $sub);
+                }
+                return;
+            }
+            if (!$file instanceof UploadedFile) {
+                return;
+            }
+            $realPath = $file->getRealPath();
+            $contents = ($realPath !== false && is_file($realPath)) ? @file_get_contents($realPath) : false;
+            if ($contents === false) {
+                $contents = $file->getContent();
+            }
+            $elements[] = [
+                'name' => $name,
+                'contents' => $contents,
+                'filename' => $file->getClientOriginalName() ?: 'upload.bin',
+                'headers' => [
+                    'Content-Type' => $file->getClientMimeType() ?: 'application/octet-stream',
+                ],
+            ];
+        };
+
+        foreach ($files as $key => $file) {
+            $appendFile((string) $key, $file);
+        }
+
+        if ($elements === []) {
+            return $raw;
+        }
+
+        $multipart = new MultipartStream($elements);
+        foreach (array_keys($headers) as $headerName) {
+            if (strtolower($headerName) === 'content-type') {
+                unset($headers[$headerName]);
+            }
+        }
+        $headers['Content-Type'] = 'multipart/form-data; boundary=' . $multipart->getBoundary();
+
+        return (string) $multipart;
     }
 }

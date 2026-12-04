@@ -38,14 +38,14 @@ class ClaudeTokenPoolManager implements ClaudeTokenPoolInterface
         if ($preferredTokenId !== null && $preferredTokenId !== '' && ctype_digit($preferredTokenId)) {
             $preferred = ClaudeMirrorToken::find((int) $preferredTokenId);
             if ($preferred
-                && (!$orgScoped || $preferred->org_id === $cleanOrgId)
+                && (!$orgScoped || $this->tokenSupportsOrg($preferred, (string) $cleanOrgId))
                 && $preferred->isHealthy()
                 && $preferred->tryAcquireSlot($maxConcurrent)) {
                 return $preferred;
             }
         }
 
-        $query = ClaudeMirrorToken::whereIn('status', ['active', 'cooldown'])
+        $baseQuery = fn () => ClaudeMirrorToken::whereIn('status', ['active', 'cooldown'])
             ->where(function ($q): void {
                 $q->whereNull('cooldown_until')
                     ->orWhere('cooldown_until', '<=', Carbon::now());
@@ -53,10 +53,26 @@ class ClaudeTokenPoolManager implements ClaudeTokenPoolInterface
             ->when($maxConcurrent !== null, static fn ($q) => $q->where('active_requests', '<', $maxConcurrent));
 
         if ($orgScoped) {
-            $query->where('org_id', $cleanOrgId);
+            $primaryCandidates = $this->orderCandidates($baseQuery()->where('org_id', $cleanOrgId)->get(), $strategy);
+            foreach ($primaryCandidates as $candidate) {
+                if ($candidate->tryAcquireSlot($maxConcurrent)) {
+                    return $candidate;
+                }
+            }
+
+            $allCandidates = $this->orderCandidates($baseQuery()->get(), $strategy)
+                ->filter(fn (ClaudeMirrorToken $token): bool => $this->tokenSupportsOrg($token, (string) $cleanOrgId));
+
+            foreach ($allCandidates as $candidate) {
+                if ($candidate->tryAcquireSlot($maxConcurrent)) {
+                    return $candidate;
+                }
+            }
+
+            return null;
         }
 
-        $candidates = $this->orderCandidates($query->get(), $strategy);
+        $candidates = $this->orderCandidates($baseQuery()->get(), $strategy);
 
         foreach ($candidates as $candidate) {
             if ($candidate->tryAcquireSlot($maxConcurrent)) {
@@ -70,7 +86,7 @@ class ClaudeTokenPoolManager implements ClaudeTokenPoolInterface
     public function release(ClaudeMirrorToken $token, bool $success = true, ?int $statusCode = null, ?string $errorMessage = null): void
     {
         $cooldownSeconds = null;
-        if (!$success && in_array($statusCode, [401, 403, 429], true)) {
+        if (!$success && in_array($statusCode, [301, 302, 303, 307, 308, 401, 403, 429], true)) {
             $cooldownSeconds = max(5, (int) config('claude-mirror.pool.cooldown_seconds', 60));
         }
 
@@ -175,5 +191,25 @@ class ClaudeTokenPoolManager implements ClaudeTokenPoolInterface
             ['last_used_at', 'asc'],
             ['id', 'asc'],
         ])->values();
+    }
+
+    protected function tokenSupportsOrg(ClaudeMirrorToken $token, string $orgId): bool
+    {
+        if ($token->org_id === $orgId) {
+            return true;
+        }
+
+        $meta = $token->account_meta;
+        if (!is_array($meta) || !is_array($meta['organizations'] ?? null)) {
+            return false;
+        }
+
+        foreach ($meta['organizations'] as $org) {
+            if (is_array($org) && (($org['uuid'] ?? $org['id'] ?? null) === $orgId)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

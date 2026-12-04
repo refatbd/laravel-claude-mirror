@@ -179,7 +179,9 @@ class ClaudeClient
         if (in_array('chat', $caps, true)) {
             $score += 100;
         }
-        $joined = implode(' ', $caps);
+        $joined = implode(' ', $caps)
+            . ' ' . strtolower((string) ($org['billing_type'] ?? ''))
+            . ' ' . strtolower((string) ($org['rate_limit_tier'] ?? ''));
         if (str_contains($joined, 'max')) {
             $score += 50;
         } elseif (str_contains($joined, 'pro')) {

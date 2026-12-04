@@ -146,12 +146,78 @@ class SecurityService
         $hostname = strtolower(explode(':', trim($host), 2)[0]);
         foreach ($allowed as $entry) {
             $pattern = strtolower(trim((string) $entry));
-            if ($pattern !== '' && $hostname === $pattern) {
+            if ($pattern === '') {
+                continue;
+            }
+            if ($hostname === $pattern) {
                 return true;
+            }
+            if (str_starts_with($pattern, '*.')) {
+                $suffix = substr($pattern, 1);
+                if (strlen($hostname) > strlen($suffix) && str_ends_with($hostname, $suffix)) {
+                    return true;
+                }
+            }
+        }
+
+        if ((string) config('claude-mirror.artifacts.mode', 'subpath') === 'subdomain') {
+            $ucDomain = strtolower(explode(':', trim((string) config('claude-mirror.artifacts.usercontent_domain', '')), 2)[0]);
+            if ($ucDomain !== '' && $hostname === $ucDomain) {
+                return true;
+            }
+
+            $frameDomain = strtolower(explode(':', trim((string) config('claude-mirror.artifacts.frame_domain', '')), 2)[0]);
+            if ($frameDomain !== '' && str_ends_with($hostname, '.' . $frameDomain)) {
+                $frameId = substr($hostname, 0, -(strlen($frameDomain) + 1));
+                if ($frameId !== '' && preg_match('/^[a-z0-9-]+$/', $frameId) === 1) {
+                    return true;
+                }
             }
         }
 
         return false;
+    }
+
+    public function resolveMainOrigin(Request $request): string
+    {
+        $proto = strtolower((string) ($request->headers->get('X-Forwarded-Proto') ?: $request->getScheme() ?: 'http'));
+        $scheme = str_starts_with($proto, 'https') ? 'https' : 'http';
+
+        $configuredDomain = trim((string) config('claude-mirror.routes.domain', ''));
+        $configuredDomain = preg_replace('#^https?://#i', '', $configuredDomain) ?? $configuredDomain;
+        $configuredDomain = rtrim($configuredDomain, '/');
+
+        $incomingHttpHost = trim((string) ($request->headers->get('X-Forwarded-Host') ?: $request->getHttpHost() ?: ''));
+        $incomingPort = str_contains($incomingHttpHost, ':') ? explode(':', $incomingHttpHost, 2)[1] : null;
+
+        if ($configuredDomain !== '') {
+            if ($incomingPort !== null && $incomingPort !== '' && !str_contains($configuredDomain, ':')) {
+                return $scheme . '://' . $configuredDomain . ':' . $incomingPort;
+            }
+            return $scheme . '://' . $configuredDomain;
+        }
+
+        $ucDomain = strtolower(explode(':', trim((string) config('claude-mirror.artifacts.usercontent_domain', '')), 2)[0]);
+        $frameDomain = strtolower(explode(':', trim((string) config('claude-mirror.artifacts.frame_domain', '')), 2)[0]);
+        $allowed = config('claude-mirror.allowed_hosts', []);
+        if (is_array($allowed)) {
+            foreach ($allowed as $entry) {
+                $candidate = trim((string) $entry);
+                $candidateLower = strtolower(explode(':', $candidate, 2)[0]);
+                if ($candidate === '' || str_starts_with($candidate, '*')) {
+                    continue;
+                }
+                if ($candidateLower === $ucDomain || $candidateLower === $frameDomain) {
+                    continue;
+                }
+                if ($incomingPort !== null && $incomingPort !== '' && !str_contains($candidate, ':')) {
+                    return $scheme . '://' . $candidate . ':' . $incomingPort;
+                }
+                return $scheme . '://' . $candidate;
+            }
+        }
+
+        return $this->resolveOrigin($request);
     }
 
     public function resolveOrigin(Request $request): string

@@ -100,9 +100,40 @@ class SaaSHooksTest extends TestCase
         $sse->assertStatus(200);
         $sse->streamedContent();
         $this->assertNotEmpty($streamEvents);
+        $events = array_column($streamEvents, 'event');
+        $this->assertContains('delta', $events);
         $last = end($streamEvents);
         $this->assertSame('completed', $last['event']);
         $this->assertSame('claude-sonnet-4-5', $last['telemetry']['model']);
         $this->assertSame(25, $last['telemetry']['output_tokens']);
+    }
+
+    public function test_post_api_routes_skip_laravel_13_prevent_request_forgery_when_web_middleware_attached(): void
+    {
+        config()->set('claude-mirror.routes.api_middleware', ['web']);
+        $this->reloadRoutesWithCurrentConfig();
+
+        ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-csrf-test',
+            'org_id' => 'org-csrf',
+            'status' => 'active',
+        ]);
+
+        $this->app->instance(ClaudeTransportInterface::class, new class implements ClaudeTransportInterface {
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                return new TransportResponse(200, ['Content-Type' => ['application/json']], '{"ok":true}');
+            }
+        });
+
+        $this->postJson('/api/organizations/org-csrf/chat_conversations', ['name' => 'NoCSRF'])
+            ->assertStatus(200)
+            ->assertJson(['ok' => true]);
+    }
+
+    private function reloadRoutesWithCurrentConfig(): void
+    {
+        require __DIR__ . '/../../routes/web.php';
+        app('router')->getRoutes()->refreshNameLookups();
     }
 }

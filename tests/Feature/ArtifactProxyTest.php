@@ -92,4 +92,30 @@ class ArtifactProxyTest extends TestCase
         $this->get('http://my-id9.frame.example.com/app')->assertStatus(200);
         $this->assertSame('https://my-id9.frame.claudeusercontent.com/app', $captured[1]);
     }
+
+    public function test_allowed_hosts_permits_artifact_subdomains_and_rewrites_claude_links_to_main_origin(): void
+    {
+        config()->set('claude-mirror.allowed_hosts', ['claude.example.com']);
+        config()->set('claude-mirror.routes.domain', 'claude.example.com');
+        config()->set('claude-mirror.artifacts.mode', 'subdomain');
+        config()->set('claude-mirror.artifacts.usercontent_domain', 'uc.example.com');
+        config()->set('claude-mirror.artifacts.frame_domain', 'frame.example.com');
+
+        $this->app->instance(ClaudeTransportInterface::class, new class implements ClaudeTransportInterface {
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                return new TransportResponse(
+                    200,
+                    ['Content-Type' => ['text/html']],
+                    '<a href="https://claude.ai/new">Back</a>'
+                );
+            }
+        });
+
+        $frame = $this->get('http://art-99.frame.example.com/index.html');
+        $frame->assertStatus(200);
+        $this->assertStringContainsString('http://claude.example.com/new', (string) $frame->getContent());
+
+        $this->get('http://evil.example.com/new')->assertStatus(421);
+    }
 }

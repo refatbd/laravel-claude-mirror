@@ -14,31 +14,56 @@ class DynamicConfigService
 {
     public const SETTINGS_KEY = 'runtime.overrides';
 
-    /** @var array<string, mixed>|null */
-    protected ?array $baselineConfig = null;
+    private const MANAGED_KEYS = [
+        'transport.driver',
+        'transport.sidecar_url',
+        'transport.impersonate',
+        'http.proxy',
+        'http.user_agent',
+        'artifacts.mode',
+        'artifacts.usercontent_domain',
+        'artifacts.frame_domain',
+        'allowed_hosts',
+        'redis.enabled',
+        'redis.host',
+        'redis.port',
+    ];
+
+    /** @var array<string, mixed> */
+    protected array $baselineOverrides = [];
+
+    /** @var array<int, string> */
+    protected array $appliedKeys = [];
 
     public function ensureApplied(bool $forceReload = false): void
     {
-        if ($this->baselineConfig === null) {
-            $base = config('claude-mirror', []);
-            if (is_array($base)) {
-                $this->baselineConfig = $base;
+        foreach (self::MANAGED_KEYS as $key) {
+            if (!array_key_exists($key, $this->baselineOverrides)) {
+                $this->baselineOverrides[$key] = config('claude-mirror.' . $key);
             }
         }
 
         $overrides = $this->readOverridesFromDatabase();
-        if ($overrides === [] && !$forceReload) {
+        if ($overrides === [] && $this->appliedKeys === [] && !$forceReload) {
             $this->configureRedisStore();
             return;
         }
 
-        if ($this->baselineConfig !== null) {
-            config(['claude-mirror' => $this->baselineConfig]);
+        foreach ($this->appliedKeys as $previouslyApplied) {
+            if (!array_key_exists($previouslyApplied, $overrides) && array_key_exists($previouslyApplied, $this->baselineOverrides)) {
+                config(['claude-mirror.' . $previouslyApplied => $this->baselineOverrides[$previouslyApplied]]);
+            }
         }
 
+        $nextApplied = [];
         foreach ($overrides as $path => $value) {
+            if (!array_key_exists($path, $this->baselineOverrides)) {
+                $this->baselineOverrides[$path] = config('claude-mirror.' . $path);
+            }
             config(['claude-mirror.' . $path => $value]);
+            $nextApplied[] = (string) $path;
         }
+        $this->appliedKeys = $nextApplied;
 
         $this->configureRedisStore();
     }
@@ -144,10 +169,18 @@ class DynamicConfigService
 
     protected function configureRedisStore(): void
     {
+        $enabled = strtolower(trim((string) config('claude-mirror.redis.enabled', 'auto')));
+        if ($enabled === 'disabled') {
+            return;
+        }
+
         $host = config('claude-mirror.redis.host');
         $url = config('claude-mirror.redis.url');
         if (empty($host) && empty($url)) {
-            return;
+            if ($enabled !== 'enabled') {
+                return;
+            }
+            $host = '127.0.0.1';
         }
 
         $client = (string) config('claude-mirror.redis.client', 'auto');

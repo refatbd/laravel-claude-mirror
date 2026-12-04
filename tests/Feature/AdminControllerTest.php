@@ -98,7 +98,12 @@ class AdminControllerTest extends TestCase
         $this->assertSame('cf-clear-1', $token->cf_clearance);
         $this->assertCount(2, $token->account_meta['organizations'] ?? []);
 
-        // Switch org
+        // Switch org rejects malformed cookie-injection input
+        $this->post('/claude-mirror/admin/tokens/' . $token->id . '/org', ['org_id' => 'org-bad; sessionKey=evil'])
+            ->assertRedirect('/claude-mirror/admin');
+        $this->assertSame('org-pro', $token->fresh()->org_id);
+
+        // Switch org valid
         $this->post('/claude-mirror/admin/tokens/' . $token->id . '/org', ['org_id' => 'org-console'])
             ->assertRedirect('/claude-mirror/admin');
         $this->assertSame('org-console', $token->fresh()->org_id);

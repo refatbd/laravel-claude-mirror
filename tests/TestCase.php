@@ -24,17 +24,7 @@ abstract class TestCase extends Orchestra
 
     protected function resetClaudeMirrorHooks(): void
     {
-        ClaudeMirror::useMigrations();
-        ClaudeMirror::useRoutes();
-        ClaudeMirror::authorizeAdminUsing(null);
-        ClaudeMirror::shouldProxyRequestUsing(null);
-        ClaudeMirror::resolveWebContextUsing(null);
-        ClaudeMirror::customizeBrowserSessionUsing(null);
-        ClaudeMirror::interceptBackendRequestUsing(null);
-        ClaudeMirror::observeBackendStreamUsing(null);
-        ClaudeMirror::filterBackendResponseUsing(null);
-        ClaudeMirror::injectBrowserHtmlUsing(null);
-        ClaudeMirror::filterBrowserResponseHeadersUsing(null);
+        ClaudeMirror::resetHooks();
     }
 
     protected function getPackageProviders($app): array

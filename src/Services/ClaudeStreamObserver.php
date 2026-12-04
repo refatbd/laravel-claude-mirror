@@ -20,6 +20,7 @@ class ClaudeStreamObserver
     protected int $eventCount = 0;
     protected bool $sawMessageStop = false;
     protected bool $sawErrorEvent = false;
+    protected bool $pendingTrailingCr = false;
     protected string $textPreview = '';
 
     public function __construct(
@@ -32,6 +33,19 @@ class ClaudeStreamObserver
             return;
         }
 
+        if ($this->pendingTrailingCr) {
+            $chunk = "\r" . $chunk;
+            $this->pendingTrailingCr = false;
+        }
+
+        if (str_ends_with($chunk, "\r")) {
+            $this->pendingTrailingCr = true;
+            $chunk = substr($chunk, 0, -1);
+            if ($chunk === '') {
+                return;
+            }
+        }
+
         $normalized = str_replace(["\r\n", "\r"], "\n", $chunk);
         $this->buffer .= $normalized;
 
@@ -42,11 +56,39 @@ class ClaudeStreamObserver
         }
     }
 
+    public function eventCount(): int
+    {
+        return $this->eventCount;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function telemetry(): array
+    {
+        return [
+            'conversation_id' => $this->conversationId,
+            'model' => $this->model,
+            'title' => $this->title,
+            'stop_reason' => $this->stopReason,
+            'input_tokens' => $this->inputTokens,
+            'output_tokens' => $this->outputTokens,
+            'event_count' => $this->eventCount,
+            'error' => $this->errorMessage,
+            'text_preview' => mb_strimwidth($this->textPreview, 0, 200, '…'),
+        ];
+    }
+
     /**
      * @return array{event: string, telemetry: array<string, mixed>}
      */
     public function finish(bool $hadTransportError = false, ?string $transportError = null): array
     {
+        if ($this->pendingTrailingCr) {
+            $this->buffer .= "\n";
+            $this->pendingTrailingCr = false;
+        }
+
         if (trim($this->buffer) !== '') {
             $this->processEventBlock($this->buffer);
             $this->buffer = '';
@@ -56,21 +98,15 @@ class ClaudeStreamObserver
             $this->errorMessage = $transportError ?: 'Upstream stream interrupted';
         }
 
-        $failed = $hadTransportError || $this->sawErrorEvent || (!$this->sawMessageStop && $this->eventCount > 0 && $this->errorMessage !== null);
+        if (!$this->sawMessageStop && !$hadTransportError && !$this->sawErrorEvent && $this->errorMessage === null) {
+            $this->errorMessage = 'Upstream stream ended before message_stop';
+        }
+
+        $failed = $hadTransportError || $this->sawErrorEvent || !$this->sawMessageStop;
 
         return [
             'event' => $failed ? 'failed' : 'completed',
-            'telemetry' => [
-                'conversation_id' => $this->conversationId,
-                'model' => $this->model,
-                'title' => $this->title,
-                'stop_reason' => $this->stopReason,
-                'input_tokens' => $this->inputTokens,
-                'output_tokens' => $this->outputTokens,
-                'event_count' => $this->eventCount,
-                'error' => $this->errorMessage,
-                'text_preview' => mb_strimwidth($this->textPreview, 0, 200, '…'),
-            ],
+            'telemetry' => $this->telemetry(),
         ];
     }
 

@@ -68,12 +68,7 @@ class FailureTracker
 
     public function redactSecrets(string $text): string
     {
-        $clean = preg_replace('/sk-ant-sid[A-Za-z0-9_-]+/i', '[REDACTED_SESSION_KEY]', $text) ?? $text;
-        $clean = preg_replace('/(cf_clearance\s*[=:]\s*)[^\s;,"\'&]+/i', '$1[REDACTED_CF]', $clean) ?? $clean;
-        $clean = preg_replace('/(sessionKey\s*[=:]\s*)[^\s;,"\'&]+/i', '$1[REDACTED_SESSION_KEY]', $clean) ?? $clean;
-        $clean = preg_replace('/(Bearer\s+)[A-Za-z0-9._-]+/i', '$1[REDACTED_TOKEN]', $clean) ?? $clean;
-
-        return mb_strimwidth($clean, 0, 500, '…');
+        return mb_strimwidth(ClaudeUrlRewriter::scrubSecretTokens($text), 0, 500, '…');
     }
 
     public function classifyProtocolFailure(\Throwable $error): ?string

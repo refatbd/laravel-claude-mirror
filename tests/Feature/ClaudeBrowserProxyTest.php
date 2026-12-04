@@ -99,9 +99,16 @@ class ClaudeBrowserProxyTest extends TestCase
 
     public function test_rewrites_static_js_assets_with_no_store_cache_control(): void
     {
-        $this->app->instance(ClaudeTransportInterface::class, new class implements ClaudeTransportInterface {
+        $capturedUrls = [];
+        $this->app->instance(ClaudeTransportInterface::class, new class($capturedUrls) implements ClaudeTransportInterface {
+            public function __construct(private array &$capturedUrls) {}
+
             public function send(string $method, string $url, array $options = []): TransportResponse
             {
+                $this->capturedUrls[] = $url;
+                if (str_ends_with($url, '.css')) {
+                    return new TransportResponse(200, ['Content-Type' => ['text/css']], 'body{background:url("https://claude.ai/images/bg.png")}');
+                }
                 return new TransportResponse(
                     200,
                     ['Content-Type' => ['application/javascript']],
@@ -112,7 +119,13 @@ class ClaudeBrowserProxyTest extends TestCase
 
         $res = $this->get('/_next/static/chunks/main.js');
         $res->assertStatus(200);
+        $this->assertSame('https://claude.ai/_next/static/chunks/main.js', $capturedUrls[0]);
         $this->assertStringContainsString('http://localhost/edge-api/bootstrap', (string) $res->getContent());
         $this->assertStringContainsString('no-store', (string) $res->headers->get('Cache-Control'));
+
+        $css = $this->get('/assets/app.css');
+        $css->assertStatus(200);
+        $this->assertSame('https://claude.ai/assets/app.css', $capturedUrls[1]);
+        $this->assertStringContainsString('http://localhost/images/bg.png', (string) $css->getContent());
     }
 }
