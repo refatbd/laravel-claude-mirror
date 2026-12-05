@@ -417,7 +417,11 @@ trait ResolvesClaudeProxyContext
      */
     private function extractForwardableClientCookies(Request $request, string $targetPath, string $userAgent): array
     {
-        $blocked = [
+        $extraBlocked = array_map(
+            static fn ($c): string => strtolower(trim((string) $c)),
+            (array) config('claude-mirror.saas.blocked_client_cookies', ['unigpt_proxy_session', 'unigpt_device_uuid'])
+        );
+        $blocked = array_values(array_unique(array_merge([
             'sessionkey',
             'lastactiveorg',
             'cf_clearance',
@@ -432,7 +436,7 @@ trait ResolvesClaudeProxyContext
             'unigpt_proxy_session',
             'unigpt_device_uuid',
             strtolower((string) config('session.cookie', 'laravel_session')),
-        ];
+        ], $extraBlocked)));
 
         $collected = [];
         $rawCookieHeader = (string) $request->headers->get('Cookie', '');
@@ -482,10 +486,15 @@ trait ResolvesClaudeProxyContext
 
     protected function rewriteClientRefererPath(Request $request, string $basePath, string $fallbackPath): string
     {
+        $rawInternal = trim((string) config('claude-mirror.saas.internal_prefix', '/_unigpt'), '/');
+        $internalPrefix = '/' . ($rawInternal !== '' ? $rawInternal : '_unigpt') . '/';
         $referer = (string) $request->headers->get('Referer', '');
         if ($referer !== '') {
             $parsed = parse_url($referer, PHP_URL_PATH);
             if (is_string($parsed) && $parsed !== '') {
+                if (str_starts_with($parsed, $internalPrefix)) {
+                    return '/' . ltrim($fallbackPath, '/');
+                }
                 if ($basePath !== '' && str_starts_with($parsed, $basePath)) {
                     $parsed = substr($parsed, strlen($basePath)) ?: '/';
                 }

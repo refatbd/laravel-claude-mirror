@@ -156,4 +156,15 @@ return [
         'max_attempts' => (int) env('CLAUDE_MIRROR_RATE_LIMIT_MAX_ATTEMPTS', 180),
         'decay_seconds' => (int) env('CLAUDE_MIRROR_RATE_LIMIT_DECAY_SECONDS', 60),
     ],
+
+    'saas' => [
+        'internal_prefix' => env('CLAUDE_MIRROR_SAAS_INTERNAL_PREFIX', '/_unigpt'),
+        'blocked_client_cookies' => [
+            'unigpt_proxy_session',
+            'unigpt_device_uuid',
+        ],
+        'pool_status_header' => env('CLAUDE_MIRROR_SAAS_POOL_STATUS_HEADER', 'X-UniGPT-Pool-Status'),
+        'pool_busy_code' => env('CLAUDE_MIRROR_SAAS_POOL_BUSY_CODE', 'unigpt_pool_busy'),
+        'tab_server_header' => env('CLAUDE_MIRROR_SAAS_TAB_SERVER_HEADER', 'X-UniGPT-Tab-Server'),
+    ],
 ];

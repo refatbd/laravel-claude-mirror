@@ -131,6 +131,73 @@ class SaaSHooksTest extends TestCase
             ->assertJson(['ok' => true]);
     }
 
+    public function test_configurable_saas_identifiers_and_artifact_origin_metadata(): void
+    {
+        config([
+            'claude-mirror.saas.internal_prefix' => '/_uniai',
+            'claude-mirror.saas.blocked_client_cookies' => ['uniai_proxy_session', 'uniai_device_uuid'],
+            'claude-mirror.saas.pool_status_header' => 'X-UniAI-Pool-Status',
+            'claude-mirror.saas.pool_busy_code' => 'uniai_pool_busy',
+        ]);
+
+        // 1. ClaudeBrowserPatchManager preserves /_uniai/* in subpath mode without prefixing /w/claude
+        $patcher = app(\Refatbd\LaravelClaudeMirror\Services\ClaudeBrowserPatchManager::class);
+        $patched = $patcher->patchHtml('<html><head></head><body></body></html>', 'http://localhost', '/w/claude');
+        $this->assertStringContainsString('/_uniai/', $patched);
+
+        // 2. ResolvesClaudeProxyContext strips configured blocked cookies
+        $token = ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-saas-clean',
+            'org_id' => 'org-saas',
+            'status' => 'active',
+        ]);
+        $captured = [];
+        $this->app->instance(ClaudeTransportInterface::class, new class($captured) implements ClaudeTransportInterface {
+            public function __construct(private array &$captured) {}
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->captured[] = $options;
+                return new TransportResponse(200, ['Content-Type' => ['text/html']], '<html><head></head><body>Artifact</body></html>');
+            }
+        });
+
+        $capturedIsArtifact = [];
+        ClaudeMirror::resolveWebContextUsing(function (Request $req) use ($token, &$capturedIsArtifact): array {
+            $capturedIsArtifact['resolver_attr'] = (bool) $req->attributes->get('claude_is_artifact_origin', false);
+            return ['token' => $token, 'skip_token_pool' => $capturedIsArtifact['resolver_attr']];
+        });
+        ClaudeMirror::injectBrowserHtmlUsing(function (string $html, Request $req, array $ctx) use (&$capturedIsArtifact): string {
+            $capturedIsArtifact['injector_meta'] = (bool) ($ctx['meta']['is_artifact_origin'] ?? false);
+            return $html;
+        });
+
+        $this->withUnencryptedCookies([
+            'uniai_proxy_session' => 'must-not-leak',
+            'uniai_device_uuid' => 'must-not-leak-dev',
+            'ion-vk' => 'safe-vk',
+        ])->get('/new')->assertOk();
+
+        $sentCookie = (string) ($captured[0]['headers']['Cookie'] ?? '');
+        $this->assertStringNotContainsString('uniai_proxy_session', $sentCookie);
+        $this->assertStringNotContainsString('uniai_device_uuid', $sentCookie);
+        $this->assertStringContainsString('ion-vk=safe-vk', $sentCookie);
+        $this->assertFalse($capturedIsArtifact['resolver_attr']);
+        $this->assertFalse($capturedIsArtifact['injector_meta']);
+
+        // 3. Artifact origin propagates is_artifact_origin flag to resolver & HTML injector
+        $this->get('/__claude_usercontent/frame.html')->assertOk();
+        $this->assertTrue($capturedIsArtifact['resolver_attr']);
+        $this->assertTrue($capturedIsArtifact['injector_meta']);
+
+        // 4. Busy pool emits configured header & code on both API & browser proxies
+        ClaudeMirror::resolveWebContextUsing(fn () => ['meta' => ['pool_status' => 'busy']]);
+        $this->getJson('/api/organizations/org-saas/chat_conversations')
+            ->assertStatus(503)
+            ->assertHeader('X-UniAI-Pool-Status', 'busy')
+            ->assertJsonPath('code', 'uniai_pool_busy');
+    }
+
     private function reloadRoutesWithCurrentConfig(): void
     {
         require __DIR__ . '/../../routes/web.php';

@@ -93,6 +93,14 @@ class ClaudeApiProxyController extends Controller
         }
 
         if (empty($ctx['token']) && empty($ctx['skip_token_pool'])) {
+            if (($ctx['meta']['pool_status'] ?? null) === 'busy') {
+                $poolHeader = (string) config('claude-mirror.saas.pool_status_header', 'X-UniGPT-Pool-Status');
+                $poolCode = (string) config('claude-mirror.saas.pool_busy_code', 'unigpt_pool_busy');
+                return response()->json([
+                    'error' => 'This workspace is busy. Please try again in a moment.',
+                    'code' => $poolCode,
+                ], 503, ['Retry-After' => '1', $poolHeader => 'busy', 'Cache-Control' => 'no-store']);
+            }
             $this->failures->record('no_healthy_token', null, 'no_healthy_token', 'No active Claude sessionKey available');
             return response()->json(['error' => 'No active Claude sessionKey configured.'], 503);
         }

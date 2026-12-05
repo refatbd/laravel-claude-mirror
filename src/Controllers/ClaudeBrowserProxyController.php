@@ -166,15 +166,28 @@ class ClaudeBrowserProxyController extends Controller
             && $this->isCacheableStaticAsset($upstreamOrigin, $targetPath);
         $skipTokenPool = ($isCacheableStatic || $isArtifactOrigin) && ClaudeMirror::resolveWebContextResolver() === null;
 
+        $request->attributes->set('claude_is_artifact_origin', $isArtifactOrigin);
+
         $ctx = $skipTokenPool
             ? $this->emptyProxyContext(false)
             : $this->resolveClaudeProxyContext($request, null, $allowMissingToken || $isCacheableStatic);
+        $ctx['meta'] = array_merge($ctx['meta'] ?? [], [
+            'is_artifact_origin' => $isArtifactOrigin,
+        ]);
 
         if ($ctx['short_circuit'] instanceof Response) {
             return $ctx['short_circuit'];
         }
 
         if (!$skipTokenPool && empty($ctx['token']) && empty($ctx['skip_token_pool']) && !$allowMissingToken) {
+            if (($ctx['meta']['pool_status'] ?? null) === 'busy') {
+                $poolHeader = (string) config('claude-mirror.saas.pool_status_header', 'X-UniGPT-Pool-Status');
+                $poolCode = (string) config('claude-mirror.saas.pool_busy_code', 'unigpt_pool_busy');
+                return response()->json([
+                    'error' => 'This workspace is busy. Please try again in a moment.',
+                    'code' => $poolCode,
+                ], 503, ['Retry-After' => '1', $poolHeader => 'busy', 'Cache-Control' => 'private, no-store']);
+            }
             return response(
                 'Claude Mirror is not configured yet. Add a Claude sessionKey at /' . trim((string) config('claude-mirror.routes.admin_prefix', 'claude-mirror/admin'), '/') . '.',
                 503,
