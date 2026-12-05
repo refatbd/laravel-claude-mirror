@@ -34,7 +34,7 @@ $csrf = $csrfVal !== '' ? '<input type="hidden" name="_token" value="' . $e($csr
     <form method="post" action="<?= $e($adminUrl . '/login') ?>">
       <?= $csrf ?>
       <label for="admin_key">Admin Key</label>
-      <input id="admin_key" type="password" name="admin_key" required autofocus>
+      <input id="admin_key" type="password" name="admin_key" autocomplete="current-password" required autofocus>
       <button type="submit">Sign in</button>
     </form>
   </div>

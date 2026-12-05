@@ -24,6 +24,9 @@ class DynamicConfigService
         'artifacts.usercontent_domain',
         'artifacts.frame_domain',
         'allowed_hosts',
+        'browser.block_telemetry',
+        'pool.cooldown_seconds',
+        'pool.max_concurrent_per_token',
         'redis.enabled',
         'redis.host',
         'redis.port',
@@ -159,6 +162,21 @@ class DynamicConfigService
         if (array_key_exists('redis_port', $input) || array_key_exists('redis.port', $input)) {
             $port = (int) ($input['redis_port'] ?? $input['redis.port']);
             $next['redis.port'] = max(1, min(65535, $port > 0 ? $port : 6379));
+        }
+
+        if (array_key_exists('block_telemetry', $input) || array_key_exists('browser.block_telemetry', $input)) {
+            $rawToggle = $input['block_telemetry'] ?? $input['browser.block_telemetry'];
+            $next['browser.block_telemetry'] = filter_var($rawToggle, FILTER_VALIDATE_BOOL);
+        }
+
+        if (array_key_exists('cooldown_seconds', $input) || array_key_exists('pool.cooldown_seconds', $input)) {
+            $cooldown = (int) ($input['cooldown_seconds'] ?? $input['pool.cooldown_seconds']);
+            $next['pool.cooldown_seconds'] = max(5, min(86400, $cooldown));
+        }
+
+        if (array_key_exists('max_concurrent_per_token', $input) || array_key_exists('pool.max_concurrent_per_token', $input)) {
+            $maxConc = (int) ($input['max_concurrent_per_token'] ?? $input['pool.max_concurrent_per_token']);
+            $next['pool.max_concurrent_per_token'] = max(1, min(100, $maxConc));
         }
 
         ClaudeMirrorSetting::setJson(self::SETTINGS_KEY, $next);

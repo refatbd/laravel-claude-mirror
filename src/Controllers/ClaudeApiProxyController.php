@@ -71,6 +71,10 @@ class ClaudeApiProxyController extends Controller
             return response()->json(['error' => 'Untrusted host header'], 421);
         }
 
+        if ($this->isNoopTelemetryPath($upstreamPath)) {
+            return response('', 204, ['Cache-Control' => 'no-store']);
+        }
+
         $orgId = null;
         $conversationId = null;
         if (preg_match('#^/api/organizations/([A-Za-z0-9_-]+)(?:/chat_conversations/([A-Za-z0-9_-]+))?#', $upstreamPath, $m)) {
@@ -151,13 +155,21 @@ class ClaudeApiProxyController extends Controller
             || preg_match('#(login|oauth|challenges\.cloudflare\.com|cdn-cgi/l/chk)#i', $location) === 1
         );
 
-        if ($status >= 400 || $isAuthOrChallengeRedirect) {
+        $isUpstreamAuthOrRateOrServerError = $isAuthOrChallengeRedirect
+            || in_array($status, [401, 403, 429], true)
+            || $status >= 500;
+
+        if ($isUpstreamAuthOrRateOrServerError) {
             $category = $status === 401
                 ? 'upstream_unauthorized'
                 : ($status === 429
                     ? 'upstream_rate_limited'
                     : ($status === 403 || $isAuthOrChallengeRedirect ? 'upstream_cf_or_auth_blocked' : 'upstream_http_' . $status));
-            $diagSummary = $rawBody !== '' ? $rawBody : ('Redirect to ' . $location);
+            $diagSummary = $rawBody !== ''
+                ? $rawBody
+                : ($isRedirect
+                    ? ($location !== '' ? 'Redirect to ' . $location : 'Empty redirect response')
+                    : 'Empty HTTP ' . $status . ' response');
             $this->failures->record('upstream_http_' . $status, null, $category, $diagSummary);
             $this->releaseClaudeProxyContext($ctx, false, $status, 'Upstream returned HTTP ' . $status);
 
@@ -169,6 +181,12 @@ class ClaudeApiProxyController extends Controller
                 ], $isAuthOrChallengeRedirect ? 502 : $status);
             }
 
+            return response($safeBody, $status, ['Content-Type' => $contentType, 'Cache-Control' => 'no-store']);
+        }
+
+        if ($status >= 400) {
+            $this->releaseClaudeProxyContext($ctx, true, $status);
+            $safeBody = $this->rewriter->scrubSecrets($rawBody);
             return response($safeBody, $status, ['Content-Type' => $contentType, 'Cache-Control' => 'no-store']);
         }
 
@@ -379,5 +397,35 @@ class ClaudeApiProxyController extends Controller
         $headers['Content-Type'] = 'multipart/form-data; boundary=' . $multipart->getBoundary();
 
         return (string) $multipart;
+    }
+
+    protected function isNoopTelemetryPath(string $upstreamPath): bool
+    {
+        if (!config('claude-mirror.browser.block_telemetry', true)) {
+            return false;
+        }
+
+        $paths = config('claude-mirror.browser.noop_telemetry_paths', []);
+        if (!is_array($paths) || $paths === []) {
+            return false;
+        }
+
+        foreach ($paths as $prefix) {
+            $clean = trim((string) $prefix);
+            if ($clean === '') {
+                continue;
+            }
+            if ($upstreamPath === $clean) {
+                return true;
+            }
+            if (str_ends_with($clean, '/') && str_starts_with($upstreamPath, $clean)) {
+                return true;
+            }
+            if (!str_ends_with($clean, '/') && str_starts_with($upstreamPath, $clean . '/')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

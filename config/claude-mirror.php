@@ -65,9 +65,14 @@ return [
     ))),
 
     'browser' => [
+        'block_telemetry' => filter_var(env('CLAUDE_MIRROR_BLOCK_TELEMETRY', true), FILTER_VALIDATE_BOOL),
         'noop_telemetry_hosts' => array_values(array_filter(array_map(
             'trim',
             explode(',', (string) env('CLAUDE_MIRROR_NOOP_HOSTS', 'a-api.anthropic.com,statsig.anthropic.com,rum.browser-intake-datadoghq.com'))
+        ))),
+        'noop_telemetry_paths' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('CLAUDE_MIRROR_NOOP_PATHS', '/api/v2/rum,/api/mojito/v1,/api/event_logging/'))
         ))),
         'proxy_cdn_assets' => env('CLAUDE_MIRROR_PROXY_CDN_ASSETS', false),
     ],

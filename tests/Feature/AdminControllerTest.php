@@ -140,4 +140,64 @@ class AdminControllerTest extends TestCase
         $this->post('/claude-mirror/admin/failures/clear')->assertRedirect('/claude-mirror/admin');
         $this->assertCount(0, $this->app->make(FailureTracker::class)->recent());
     }
+
+    public function test_admin_panel_exposes_accessible_labels_token_diagnostics_and_pool_telemetry_settings(): void
+    {
+        ClaudeMirrorToken::create([
+            'name' => 'Problem Account',
+            'session_key' => 'sk-ant-sid01-diag-account',
+            'org_id' => 'org-diag',
+            'status' => 'cooldown',
+            'consecutive_errors' => 2,
+            'cooldown_until' => now()->addSeconds(45),
+            'last_error' => 'Rate limit hit (HTTP 429)',
+        ]);
+
+        $this->app->make(FailureTracker::class)->record('upstream_http_502', 'req-502', 'upstream_http_502', 'Empty HTTP 502 response');
+
+        $html = (string) $this->get('/claude-mirror/admin')->assertStatus(200)->getContent();
+
+        // Explicit label->id associations and autocomplete on sensitive/credential inputs
+        $this->assertStringContainsString('<label for="tok_name">', $html);
+        $this->assertStringContainsString('id="tok_name"', $html);
+        $this->assertStringContainsString('<label for="tok_session_input">', $html);
+        $this->assertStringContainsString('id="tok_session_input"', $html);
+        $this->assertStringContainsString('autocomplete="off"', $html);
+        $this->assertStringContainsString('<label for="set_transport_driver">', $html);
+        $this->assertStringContainsString('for="set_block_telemetry"', $html);
+        $this->assertStringContainsString('id="set_block_telemetry"', $html);
+        $this->assertStringContainsString('<label for="set_cooldown_seconds">', $html);
+        $this->assertStringContainsString('<label for="set_max_concurrent">', $html);
+        $this->assertStringContainsString('class="nowrap"', $html);
+
+        // Token error/cooldown diagnostic visibility
+        $this->assertStringContainsString('2 errors', $html);
+        $this->assertStringContainsString('Rate limit hit (HTTP 429)', $html);
+
+        // Saving pool/telemetry runtime settings with input clamping and explicit toggle
+        $this->post('/claude-mirror/admin/settings', [
+            'block_telemetry' => '0',
+            'cooldown_seconds' => '-10',
+            'max_concurrent_per_token' => '0',
+        ])->assertRedirect('/claude-mirror/admin');
+
+        $this->assertFalse(config('claude-mirror.browser.block_telemetry'));
+        $this->assertSame(5, config('claude-mirror.pool.cooldown_seconds'));
+        $this->assertSame(1, config('claude-mirror.pool.max_concurrent_per_token'));
+
+        $this->post('/claude-mirror/admin/settings', [
+            'block_telemetry' => '1',
+            'cooldown_seconds' => '120',
+            'max_concurrent_per_token' => '8',
+        ])->assertRedirect('/claude-mirror/admin');
+
+        $this->assertTrue(config('claude-mirror.browser.block_telemetry'));
+        $this->assertSame(120, config('claude-mirror.pool.cooldown_seconds'));
+        $this->assertSame(8, config('claude-mirror.pool.max_concurrent_per_token'));
+
+        // Login form autocomplete hygiene
+        config()->set('claude-mirror.admin.key', 'secret-panel-key');
+        $loginHtml = (string) $this->get('/claude-mirror/admin/login')->assertStatus(200)->getContent();
+        $this->assertStringContainsString('autocomplete="current-password"', $loginHtml);
+    }
 }

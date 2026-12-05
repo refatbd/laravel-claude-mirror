@@ -116,7 +116,10 @@ class ClaudeBrowserPatchManager
         $jsonFramePrefix = json_encode($framePrefix, JSON_UNESCAPED_SLASHES);
         $jsonUcDomain = json_encode($ucDomain, JSON_UNESCAPED_SLASHES);
         $jsonFrameDomain = json_encode($frameDomain, JSON_UNESCAPED_SLASHES);
-        $jsonNoopHosts = json_encode(array_values((array) config('claude-mirror.browser.noop_telemetry_hosts', [])), JSON_UNESCAPED_SLASHES);
+        $blockTelemetry = (bool) config('claude-mirror.browser.block_telemetry', true);
+        $jsonBlockTelemetry = json_encode($blockTelemetry);
+        $jsonNoopHosts = json_encode($blockTelemetry ? array_values((array) config('claude-mirror.browser.noop_telemetry_hosts', [])) : [], JSON_UNESCAPED_SLASHES);
+        $jsonNoopPaths = json_encode($blockTelemetry ? array_values((array) config('claude-mirror.browser.noop_telemetry_paths', [])) : [], JSON_UNESCAPED_SLASHES);
         $jsonProxyCdn = json_encode((bool) config('claude-mirror.browser.proxy_cdn_assets', false));
         $jsonPrefixMap = json_encode([
             '/api' => $apiPrefix,
@@ -140,7 +143,9 @@ class ClaudeBrowserPatchManager
     var framePrefix = {$jsonFramePrefix};
     var ucDomain = {$jsonUcDomain};
     var frameDomain = {$jsonFrameDomain};
+    var blockTelemetry = {$jsonBlockTelemetry};
     var noopHosts = {$jsonNoopHosts} || [];
+    var noopPaths = {$jsonNoopPaths} || [];
     var proxyCdnAssets = {$jsonProxyCdn};
     var prefixMap = {$jsonPrefixMap} || {};
     var localWs = localOrigin.replace(/^http/i, 'ws');
@@ -173,6 +178,26 @@ class ClaudeBrowserPatchManager
              p.indexOf('/cdn-cgi/') === 0 || p.indexOf('/favicon') === 0;
     }
 
+    function isNoopTelemetryPath(pathname) {
+      if (!blockTelemetry || !pathname) return false;
+      var norm = pathname;
+      if (basePath && norm.indexOf(basePath + '/') === 0) {
+        norm = norm.slice(basePath.length);
+      }
+      var customApi = prefixMap['/api'];
+      if (customApi && customApi !== '/api' && (norm === customApi || norm.indexOf(customApi + '/') === 0)) {
+        norm = '/api' + norm.slice(customApi.length);
+      }
+      for (var i = 0; i < noopPaths.length; i++) {
+        var np = String(noopPaths[i] || '');
+        if (!np) continue;
+        if (norm === np || (np.charAt(np.length - 1) === '/' ? norm.indexOf(np) === 0 : (norm.indexOf(np + '/') === 0 || norm.indexOf(np + '?') === 0))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     function rewriteUrl(u, forceProxyCdn) {
       if (typeof u !== 'string') return u;
       try {
@@ -181,9 +206,11 @@ class ClaudeBrowserPatchManager
         var localHost = '';
         try { localHost = new URL(localOrigin).hostname.toLowerCase(); } catch (_lh) {}
 
-        for (var i = 0; i < noopHosts.length; i++) {
-          if (host === String(noopHosts[i]).toLowerCase()) {
-            return localOrigin + '/__claude_noop';
+        if (blockTelemetry) {
+          for (var i = 0; i < noopHosts.length; i++) {
+            if (host === String(noopHosts[i]).toLowerCase()) {
+              return localOrigin + '/__claude_noop';
+            }
           }
         }
         var frameMatch = host.match(/^([a-z0-9-]+)\.frame\.claudeusercontent\.com$/i);
@@ -210,6 +237,9 @@ class ClaudeBrowserPatchManager
         }
         if (host === 'claude.ai' || host.endsWith('.claude.ai')) {
           var isWs = parsed.protocol === 'wss:' || parsed.protocol === 'ws:';
+          if (!isWs && isNoopTelemetryPath(parsed.pathname)) {
+            return localOrigin + '/__claude_noop';
+          }
           var targetOrigin = isWs ? localWs : localOrigin;
           var p = parsed.pathname + parsed.search + parsed.hash;
           var mappedRoot = !isWs ? mapRootPrefix(p) : null;
@@ -221,15 +251,24 @@ class ClaudeBrowserPatchManager
           }
           return targetOrigin + p;
         }
-        if (artifactMount && host === localHost && parsed.origin === localOrigin) {
-          var lp = parsed.pathname + parsed.search + parsed.hash;
-          if (lp.indexOf(artifactMount + '/') !== 0 && lp !== artifactMount && isArtifactMountRootPath(lp)) {
-            return localOrigin + artifactMount + lp;
+        if (host === localHost && parsed.origin === localOrigin) {
+          if (isNoopTelemetryPath(parsed.pathname)) {
+            return localOrigin + '/__claude_noop';
+          }
+          if (artifactMount) {
+            var lp = parsed.pathname + parsed.search + parsed.hash;
+            if (lp.indexOf(artifactMount + '/') !== 0 && lp !== artifactMount && isArtifactMountRootPath(lp)) {
+              return localOrigin + artifactMount + lp;
+            }
           }
         }
       } catch (_e) {}
 
       if (u.charAt(0) === '/' && u.charAt(1) !== '/') {
+        var relPathOnly = u.split('?')[0].split('#')[0];
+        if (isNoopTelemetryPath(relPathOnly)) {
+          return localOrigin + '/__claude_noop';
+        }
         if (artifactMount) {
           if (u.indexOf(artifactMount + '/') !== 0 && u !== artifactMount && isArtifactMountRootPath(u)) {
             return localOrigin + artifactMount + u;

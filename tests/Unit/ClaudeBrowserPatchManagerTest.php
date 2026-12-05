@@ -85,4 +85,21 @@ class ClaudeBrowserPatchManagerTest extends TestCase
         $this->assertStringNotContainsString('wrapPostMessageOnWin(Window.prototype)', $patched);
         $this->assertStringContainsString('wrapPostMessageOnWin(cw)', $patched);
     }
+
+    public function test_early_patch_respects_block_telemetry_setting_for_noop_paths_and_hosts(): void
+    {
+        $patcher = new ClaudeBrowserPatchManager();
+        $html = '<!doctype html><html><head><title>Tel</title></head><body>Hi</body></html>';
+
+        config()->set('claude-mirror.browser.block_telemetry', true);
+        $blocked = $patcher->patchHtml($html, 'http://127.0.0.1:8000', '', 'subpath');
+        $this->assertStringContainsString('/api/v2/rum', $blocked);
+        $this->assertStringContainsString('/api/mojito/v1', $blocked);
+        $this->assertStringContainsString('/api/event_logging/', $blocked);
+        $this->assertStringContainsString('statsig.anthropic.com', $blocked);
+
+        config()->set('claude-mirror.browser.block_telemetry', false);
+        $allowed = $patcher->patchHtml($html, 'http://127.0.0.1:8000', '', 'subpath');
+        $this->assertStringContainsString('var blockTelemetry = false;', $allowed);
+    }
 }

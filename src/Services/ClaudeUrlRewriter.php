@@ -178,6 +178,10 @@ class ClaudeUrlRewriter
 
     protected function rewriteTelemetryHosts(string $body, string $origin): string
     {
+        if (!config('claude-mirror.browser.block_telemetry', true)) {
+            return $body;
+        }
+
         $hosts = config('claude-mirror.browser.noop_telemetry_hosts', []);
         if (!is_array($hosts) || $hosts === []) {
             return $body;

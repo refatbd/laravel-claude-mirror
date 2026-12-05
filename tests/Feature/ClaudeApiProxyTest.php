@@ -282,4 +282,89 @@ class ClaudeApiProxyTest extends TestCase
         $res->assertStatus(200);
         $this->assertStringContainsString('sessionKey=sk-ant-sid01-org-second', $captured[0]['headers']['Cookie']);
     }
+
+    public function test_does_not_record_failure_or_increment_token_errors_on_normal_4xx_and_avoids_fake_redirect_to(): void
+    {
+        $token = ClaudeMirrorToken::create([
+            'name' => '4xx Tolerant',
+            'session_key' => 'sk-ant-sid01-4xx-clean',
+            'org_id' => 'org-4xx',
+            'status' => 'active',
+        ]);
+
+        $this->app->instance(ClaudeTransportInterface::class, new class implements ClaudeTransportInterface {
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                if (str_contains($url, 'frame/types')) {
+                    return new TransportResponse(404, ['Content-Type' => ['application/json']], '{"type":"error","error":{"type":"not_found_error","message":"Not found"}}');
+                }
+                if (str_contains($url, 'missing-empty')) {
+                    return new TransportResponse(404, ['Content-Type' => ['text/plain']], '');
+                }
+                if (str_contains($url, 'invalid-action')) {
+                    return new TransportResponse(422, ['Content-Type' => ['application/json']], '{"error":"validation_failed"}');
+                }
+                return new TransportResponse(502, ['Content-Type' => ['text/plain']], '');
+            }
+        });
+
+        $this->get('/api/frame/types')
+            ->assertStatus(404)
+            ->assertJson(['error' => ['type' => 'not_found_error']]);
+
+        $empty404 = $this->get('/api/organizations/org-4xx/missing-empty');
+        $empty404->assertStatus(404);
+        $this->assertSame('', (string) $empty404->getContent());
+
+        $this->postJson('/api/organizations/org-4xx/invalid-action', ['x' => 1])
+            ->assertStatus(422);
+
+        $fresh = $token->fresh();
+        $this->assertSame('active', $fresh->status);
+        $this->assertSame(0, (int) $fresh->consecutive_errors);
+        $this->assertNull($fresh->last_error);
+        $this->assertCount(0, $this->app->make(FailureTracker::class)->recent());
+
+        // Real 5xx failure IS recorded, and empty body must never show "Redirect to "
+        $this->get('/api/organizations/org-4xx/upstream-down')->assertStatus(502);
+        $failures = $this->app->make(FailureTracker::class)->recent();
+        $this->assertCount(1, $failures);
+        $this->assertSame('upstream_http_502', $failures[0]['code']);
+        $this->assertStringNotContainsString('Redirect to', (string) ($failures[0]['summary'] ?? ''));
+    }
+
+    public function test_short_circuits_configured_telemetry_paths_only_when_block_telemetry_is_enabled(): void
+    {
+        $token = ClaudeMirrorToken::create([
+            'name' => 'Telemetry Clean',
+            'session_key' => 'sk-ant-sid01-tel-clean',
+            'org_id' => 'org-tel',
+            'status' => 'active',
+        ]);
+
+        $calls = 0;
+        $this->app->instance(ClaudeTransportInterface::class, new class($calls) implements ClaudeTransportInterface {
+            public function __construct(private int &$calls) {}
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->calls++;
+                return new TransportResponse(200, ['Content-Type' => ['application/json']], '{"forwarded":true}');
+            }
+        });
+
+        config()->set('claude-mirror.browser.block_telemetry', true);
+        $this->post('/api/v2/rum?ddsource=browser')->assertStatus(204);
+        $this->post('/api/mojito/v1', ['ping' => 1])->assertStatus(204);
+        $this->post('/api/event_logging/v2/batch', ['events' => []])->assertStatus(204);
+        $this->assertSame(0, $calls);
+        $this->assertSame(0, (int) $token->fresh()->total_requests);
+
+        config()->set('claude-mirror.browser.block_telemetry', false);
+        $this->post('/api/v2/rum?ddsource=browser')
+            ->assertStatus(200)
+            ->assertJson(['forwarded' => true]);
+        $this->assertSame(1, $calls);
+        $this->assertSame(1, (int) $token->fresh()->total_requests);
+    }
 }
