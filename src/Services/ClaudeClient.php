@@ -15,8 +15,11 @@ use Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken;
 class ClaudeClient
 {
     public function __construct(
-        protected ClaudeTransportInterface $transport
-    ) {}
+        protected ClaudeTransportInterface $transport,
+        protected ?MirrorCache $cache = null
+    ) {
+        $this->cache ??= app()->bound(MirrorCache::class) ? app(MirrorCache::class) : new MirrorCache();
+    }
 
     /**
      * @return array<int, array<string, mixed>>
@@ -32,6 +35,12 @@ class ClaudeClient
         if ($cfClearance !== null && trim($cfClearance) !== '') {
             $cookies[] = 'cf_clearance=' . trim($cfClearance);
         }
+        foreach ($this->getCachedCfCookiesForSessionKey($sessionKey) as $cName => $cVal) {
+            if (strtolower($cName) === 'cf_clearance' && $cfClearance !== null && trim($cfClearance) !== '') {
+                continue;
+            }
+            $cookies[] = $cName . '=' . $cVal;
+        }
 
         $response = $this->transport->send('GET', $upstream . '/api/organizations', [
             'headers' => [
@@ -44,6 +53,10 @@ class ClaudeClient
             ],
             'proxy' => $proxyUrl,
         ]);
+
+        if ($response->statusCode() < 400 && $response->statusCode() !== 302) {
+            $this->captureEdgeCookiesForSessionKey($sessionKey, $response->headers());
+        }
 
         if ($response->statusCode() >= 400 || $response->statusCode() === 302) {
             throw UpstreamRequestException::fromStatus($response->statusCode(), $response->body());
@@ -141,8 +154,11 @@ class ClaudeClient
         if (is_string($orgId) && trim($orgId) !== '') {
             $parts[] = 'lastActiveOrg=' . trim($orgId);
         }
+        $cachedCf = $this->getCachedCfCookies($token);
         if ($token->cf_clearance) {
             $parts[] = 'cf_clearance=' . $token->cf_clearance;
+        } elseif (!empty($cachedCf['cf_clearance'])) {
+            $parts[] = 'cf_clearance=' . $cachedCf['cf_clearance'];
         }
 
         $reserved = [
@@ -151,10 +167,12 @@ class ClaudeClient
             'cf_clearance',
             'claude_mirror_affinity',
             'claude_mirror_admin',
+            'claude_mirror_control',
             'laravel_session',
             'xsrf-token',
         ];
-        foreach ($extraCookies as $name => $value) {
+        $mergedExtras = $this->mergeCachedCfCookies($token, $extraCookies);
+        foreach ($mergedExtras as $name => $value) {
             $cleanName = trim((string) $name);
             if ($cleanName === '' || in_array(strtolower($cleanName), $reserved, true)) {
                 continue;
@@ -172,6 +190,203 @@ class ClaudeClient
         return implode('; ', $parts);
     }
 
+    public function hasCachedEdgeCookies(ClaudeMirrorToken $token): bool
+    {
+        return $this->getCachedCfCookies($token) !== [];
+    }
+
+    public function clearEdgeCookiesCache(ClaudeMirrorToken $token): void
+    {
+        if (!$this->cache) {
+            return;
+        }
+
+        $tokenId = $token->getKey();
+        if ($tokenId) {
+            $this->cache->forget('cf_cookies:' . $tokenId);
+        }
+
+        $sessionKey = trim((string) ($token->session_key ?? ''));
+        if ($sessionKey !== '') {
+            $this->cache->forget('cf_cookies_sk:' . hash('sha256', $sessionKey));
+        }
+    }
+
+    /**
+     * Captures non-secret Cloudflare continuity cookies (__cf_bm, _cfuvid, __cfruid, cf_clearance)
+     * from upstream Set-Cookie headers so pure-PHP Guzzle requests preserve CF session state across turns.
+     *
+     * @param array<string, array<int, string>|string> $responseHeaders
+     */
+    public function captureEdgeCookiesFromHeaders(ClaudeMirrorToken $token, array $responseHeaders): void
+    {
+        $tokenId = $token->getKey() ? (string) $token->getKey() : null;
+        $sessionKey = trim((string) ($token->session_key ?? ''));
+        if ($tokenId === null && $sessionKey === '') {
+            return;
+        }
+
+        $this->captureEdgeCookiesInternal(
+            $responseHeaders,
+            $tokenId,
+            $sessionKey !== '' ? $sessionKey : null,
+            !empty($token->cf_clearance)
+        );
+    }
+
+    /**
+     * @param array<string, array<int, string>|string> $responseHeaders
+     */
+    public function captureEdgeCookiesForSessionKey(string $sessionKey, array $responseHeaders, ?string $tokenId = null): void
+    {
+        $cleanSk = trim($sessionKey);
+        if ($cleanSk === '' && $tokenId === null) {
+            return;
+        }
+
+        $this->captureEdgeCookiesInternal($responseHeaders, $tokenId, $cleanSk !== '' ? $cleanSk : null, false);
+    }
+
+    /**
+     * @param array<string, array<int, string>|string> $responseHeaders
+     */
+    protected function captureEdgeCookiesInternal(
+        array $responseHeaders,
+        ?string $tokenId,
+        ?string $sessionKey,
+        bool $preserveExistingClearance
+    ): void {
+        $rawSetCookies = [];
+        foreach ($responseHeaders as $name => $values) {
+            if (strtolower((string) $name) === 'set-cookie') {
+                foreach ((array) $values as $v) {
+                    $rawSetCookies[] = (string) $v;
+                }
+            }
+        }
+
+        if ($rawSetCookies === [] || !$this->cache) {
+            return;
+        }
+
+        $allowed = ['__cf_bm', '_cfuvid', '__cfruid', 'cf_clearance'];
+        $existing = [];
+        if ($tokenId !== null) {
+            $storedById = $this->cache->get('cf_cookies:' . $tokenId, []);
+            if (is_array($storedById)) {
+                $existing = $storedById;
+            }
+        }
+        if ($sessionKey !== null) {
+            $storedBySk = $this->getCachedCfCookiesForSessionKey($sessionKey);
+            $existing = array_merge($storedBySk, $existing);
+        }
+
+        $updated = false;
+        foreach ($rawSetCookies as $line) {
+            $firstPart = explode(';', $line, 2)[0];
+            if (!str_contains($firstPart, '=')) {
+                continue;
+            }
+            [$cName, $cVal] = explode('=', $firstPart, 2);
+            $cName = trim($cName);
+            $cVal = trim($cVal);
+            if ($cName === '' || $cVal === '' || !in_array(strtolower($cName), $allowed, true)) {
+                continue;
+            }
+            if (strtolower($cName) === 'cf_clearance' && $preserveExistingClearance) {
+                continue;
+            }
+            $existing[$cName] = $cVal;
+            $updated = true;
+        }
+
+        if ($updated) {
+            if ($tokenId !== null) {
+                $this->cache->put('cf_cookies:' . $tokenId, $existing, 1500);
+            }
+            if ($sessionKey !== null) {
+                $this->cache->put('cf_cookies_sk:' . hash('sha256', $sessionKey), $existing, 1500);
+            }
+        }
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function getCachedCfCookiesForSessionKey(string $sessionKey): array
+    {
+        $cleanSk = trim($sessionKey);
+        if ($cleanSk === '' || !$this->cache) {
+            return [];
+        }
+
+        $stored = $this->cache->get('cf_cookies_sk:' . hash('sha256', $cleanSk), []);
+        return $this->sanitizeCachedCookies($stored);
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function sanitizeCachedCookies(mixed $stored): array
+    {
+        if (!is_array($stored)) {
+            return [];
+        }
+
+        $clean = [];
+        foreach ($stored as $k => $v) {
+            if (is_string($k) && is_string($v) && $v !== '') {
+                $clean[$k] = $v;
+            }
+        }
+
+        return $clean;
+    }
+
+    /**
+     * @param array<string, string> $extraCookies
+     * @return array<string, string>
+     */
+    protected function mergeCachedCfCookies(ClaudeMirrorToken $token, array $extraCookies): array
+    {
+        $cached = $this->getCachedCfCookies($token);
+        if ($cached === []) {
+            return $extraCookies;
+        }
+
+        $out = $cached;
+        foreach ($extraCookies as $k => $v) {
+            $out[$k] = $v;
+        }
+
+        return $out;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function getCachedCfCookies(ClaudeMirrorToken $token): array
+    {
+        if (!$this->cache) {
+            return [];
+        }
+
+        $merged = [];
+        $sessionKey = trim((string) ($token->session_key ?? ''));
+        if ($sessionKey !== '') {
+            $merged = $this->getCachedCfCookiesForSessionKey($sessionKey);
+        }
+
+        $tokenId = $token->getKey();
+        if ($tokenId) {
+            $storedById = $this->cache->get('cf_cookies:' . $tokenId, []);
+            $merged = array_merge($merged, $this->sanitizeCachedCookies($storedById));
+        }
+
+        return $merged;
+    }
+
     /**
      * @param array<string, string> $extra
      * @return array<string, string>
@@ -187,6 +402,11 @@ class ClaudeClient
             'Accept-Language' => 'en-US,en;q=0.9',
             'Origin' => $upstream,
             'Referer' => $upstream . $path,
+            'anthropic-client-platform' => 'web_claude_ai',
+            'anthropic-client-version' => '1.0.0',
+            'Sec-Fetch-Dest' => 'empty',
+            'Sec-Fetch-Mode' => 'cors',
+            'Sec-Fetch-Site' => 'same-origin',
         ];
 
         return array_merge($headers, $extra);

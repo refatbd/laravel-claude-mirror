@@ -9,9 +9,19 @@ return [
     'features' => [
         'web_proxy' => env('CLAUDE_MIRROR_WEB_PROXY_ENABLED', true),
         'api_proxy' => env('CLAUDE_MIRROR_API_PROXY_ENABLED', true),
+        'openai_api' => env('CLAUDE_MIRROR_OPENAI_API_ENABLED', true),
+        'mirror_api' => env('CLAUDE_MIRROR_NATIVE_API_ENABLED', true),
         'admin' => env('CLAUDE_MIRROR_ADMIN_ENABLED', true),
+        'playground' => env('CLAUDE_MIRROR_PLAYGROUND_ENABLED', true),
+        'help' => env('CLAUDE_MIRROR_HELP_ENABLED', true),
+        'docs' => env('CLAUDE_MIRROR_DOCS_ENABLED', true),
         'health' => env('CLAUDE_MIRROR_HEALTH_ENABLED', true),
+        'root_aliases' => env('CLAUDE_MIRROR_ROOT_ALIASES', false),
     ],
+
+    'api_key' => env('CLAUDE_MIRROR_API_KEY', ''),
+
+    'api_allow_unauthenticated' => env('CLAUDE_MIRROR_API_ALLOW_UNAUTHENTICATED', false),
 
     'upstream' => env('CLAUDE_MIRROR_UPSTREAM', 'https://claude.ai'),
 
@@ -44,7 +54,7 @@ return [
     ],
 
     'pool' => [
-        'strategy' => env('CLAUDE_MIRROR_POOL_STRATEGY', 'least_busy'), // least_busy | round_robin
+        'strategy' => env('CLAUDE_MIRROR_POOL_STRATEGY', 'least_busy'), // least_busy | round_robin | random
         'enforce_token_concurrency' => env('CLAUDE_MIRROR_ENFORCE_CONCURRENCY', true),
         'max_concurrent_per_token' => (int) env('CLAUDE_MIRROR_MAX_CONCURRENT_PER_TOKEN', 5),
         'cooldown_seconds' => (int) env('CLAUDE_MIRROR_COOLDOWN_SECONDS', 60),
@@ -82,10 +92,16 @@ return [
         'browser_prefix' => env('CLAUDE_MIRROR_BROWSER_PREFIX', ''),
         'api_prefix' => env('CLAUDE_MIRROR_API_PREFIX', 'api'),
         'edge_api_prefix' => env('CLAUDE_MIRROR_EDGE_API_PREFIX', 'edge-api'),
+        'openai_prefix' => env('CLAUDE_MIRROR_OPENAI_PREFIX', 'v1'),
         'next_prefix' => env('CLAUDE_MIRROR_NEXT_PREFIX', '_next'),
         'assets_prefix' => env('CLAUDE_MIRROR_ASSETS_PREFIX', 'assets'),
         'admin_prefix' => env('CLAUDE_MIRROR_ADMIN_PREFIX', 'claude-mirror/admin'),
+        'playground_prefix' => env('CLAUDE_MIRROR_PLAYGROUND_PREFIX', 'claude-mirror/playground'),
+        'docs_prefix' => env('CLAUDE_MIRROR_DOCS_PREFIX', 'claude-mirror'),
+        'help_prefix' => env('CLAUDE_MIRROR_HELP_PREFIX', 'claude-mirror/help'),
+        'mirror_api_prefix' => env('CLAUDE_MIRROR_API_GATEWAY_PREFIX', 'claude-mirror/api'),
         'health_path' => env('CLAUDE_MIRROR_HEALTH_PATH', 'claude-mirror/health'),
+        'diagnostics_path' => env('CLAUDE_MIRROR_DIAGNOSTICS_PATH', 'claude-mirror/diagnostics'),
         'web_middleware' => [],
         'api_middleware' => [],
         'admin_middleware' => [],
@@ -93,6 +109,7 @@ return [
 
     'storage' => [
         'tokens_table' => env('CLAUDE_MIRROR_TOKENS_TABLE', 'claude_mirror_tokens'),
+        'conversations_table' => env('CLAUDE_MIRROR_CONVERSATIONS_TABLE', 'claude_mirror_conversations'),
         'settings_table' => env('CLAUDE_MIRROR_SETTINGS_TABLE', 'claude_mirror_settings'),
     ],
 
@@ -104,13 +121,39 @@ return [
         'port' => (int) env('CLAUDE_MIRROR_REDIS_PORT', 6379),
         'password' => env('CLAUDE_MIRROR_REDIS_PASSWORD', null),
         'database' => (int) env('CLAUDE_MIRROR_REDIS_DB', 0),
+        'persistent' => env('CLAUDE_MIRROR_REDIS_PERSISTENT', true),
     ],
 
     'cache' => [
         'store' => env('CLAUDE_MIRROR_CACHE_STORE', null),
         'prefix' => env('CLAUDE_MIRROR_CACHE_PREFIX', 'claude_mirror:'),
+        'models_ttl' => (int) env('CLAUDE_MIRROR_MODELS_CACHE_TTL', 120),
+        'settings_ttl' => (int) env('CLAUDE_MIRROR_SETTINGS_CACHE_TTL', 300),
         'assets_in_redis' => env('CLAUDE_MIRROR_CACHE_ASSETS_IN_REDIS', true),
         'static_assets' => env('CLAUDE_MIRROR_CACHE_STATIC_ASSETS', true),
         'static_ttl_seconds' => (int) env('CLAUDE_MIRROR_STATIC_TTL_SECONDS', 21600),
+    ],
+
+    'server' => [
+        'platform' => env('CLAUDE_MIRROR_SERVER_PLATFORM', 'auto'),
+        'trust_proxies' => env('CLAUDE_MIRROR_TRUST_PROXIES', true),
+        'trusted_proxies' => env('CLAUDE_MIRROR_TRUSTED_PROXIES', '*'),
+        'force_https' => env('CLAUDE_MIRROR_FORCE_HTTPS', null),
+        'stream_max_execution_time' => (int) env('CLAUDE_MIRROR_STREAM_MAX_EXECUTION_TIME', 300),
+        'disable_output_compression' => env('CLAUDE_MIRROR_DISABLE_OUTPUT_COMPRESSION', true),
+    ],
+
+    'cors' => [
+        'enabled' => env('CLAUDE_MIRROR_CORS_ENABLED', true),
+        'allowed_origins' => env('CLAUDE_MIRROR_CORS_ALLOWED_ORIGINS', '*'),
+        'allow_methods' => env('CLAUDE_MIRROR_CORS_ALLOW_METHODS', 'GET, POST, PUT, PATCH, DELETE, OPTIONS'),
+        'allow_headers' => env('CLAUDE_MIRROR_CORS_ALLOW_HEADERS', 'Authorization, x-api-key, anthropic-version, Content-Type, X-Requested-With, X-Request-Id, Accept, Origin'),
+        'expose_headers' => env('CLAUDE_MIRROR_CORS_EXPOSE_HEADERS', 'X-Request-Id, X-Mirror-Conversation-Id, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After'),
+    ],
+
+    'rate_limit' => [
+        'enabled' => env('CLAUDE_MIRROR_RATE_LIMIT_ENABLED', false),
+        'max_attempts' => (int) env('CLAUDE_MIRROR_RATE_LIMIT_MAX_ATTEMPTS', 180),
+        'decay_seconds' => (int) env('CLAUDE_MIRROR_RATE_LIMIT_DECAY_SECONDS', 60),
     ],
 ];

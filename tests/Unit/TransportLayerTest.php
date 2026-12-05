@@ -100,4 +100,96 @@ class TransportLayerTest extends TestCase
 
         $this->assertSame($first, $second);
     }
+
+    public function test_guzzle_transport_uses_http2_only_for_non_streaming_https_requests(): void
+    {
+        $history = [];
+        $mock = new MockHandler([
+            new Psr7Response(200, ['Content-Type' => 'application/json'], '{"ok":true}'),
+            new Psr7Response(200, ['Content-Type' => 'text/event-stream'], "data: ok\n\n"),
+        ]);
+        $stack = HandlerStack::create($mock);
+        $stack->push(Middleware::history($history));
+        $client = new Client(['handler' => $stack, 'http_errors' => false]);
+
+        $transport = new GuzzleTransport($client);
+        $transport->send('GET', 'https://claude.ai/api/organizations', ['stream' => false]);
+        $transport->send('POST', 'https://claude.ai/api/organizations/org-1/completion', ['stream' => true, 'body' => '{}']);
+
+        if (defined('CURL_HTTP_VERSION_2_0') || defined('CURL_HTTP_VERSION_2TLS')) {
+            $this->assertSame('2.0', $history[0]['request']->getProtocolVersion());
+        }
+        $this->assertSame('1.1', $history[1]['request']->getProtocolVersion());
+    }
+
+    public function test_guzzle_transport_streams_via_native_curl_multi_handle(): void
+    {
+        if (!function_exists('curl_multi_init') || !function_exists('stream_socket_server')) {
+            $this->markTestSkipped('cURL multi or stream_socket_server unavailable.');
+        }
+
+        $serverCode = <<<'PHP'
+$srv = stream_socket_server("tcp://127.0.0.1:0", $errno, $err);
+if (!$srv) { exit(1); }
+$addr = stream_socket_get_name($srv, false);
+echo $addr . "\n";
+fflush(STDOUT);
+$conn = @stream_socket_accept($srv, 5);
+if ($conn) {
+    fread($conn, 4096);
+    fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nSet-Cookie: __cf_bm=edge_stream_1; Path=/\r\nConnection: close\r\n\r\n");
+    fwrite($conn, "data: chunk1\n\n");
+    fflush($conn);
+    usleep(30000);
+    fwrite($conn, "data: chunk2\n\n");
+    fflush($conn);
+    fclose($conn);
+}
+fclose($srv);
+PHP;
+
+        $proc = proc_open(
+            [PHP_BINARY, '-r', $serverCode],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes
+        );
+        $this->assertIsResource($proc);
+        $address = trim((string) fgets($pipes[1]));
+        $this->assertNotSame('', $address);
+
+        try {
+            $transport = new GuzzleTransport();
+            $res = $transport->send('POST', 'http://' . $address . '/v1/messages', [
+                'stream' => true,
+                'connect_timeout' => 3,
+                'read_timeout' => 5,
+                'headers' => ['Accept' => 'text/event-stream'],
+                'body' => '{"ping":true}',
+            ]);
+
+            $this->assertSame(200, $res->statusCode());
+            $this->assertSame('text/event-stream', $res->headerLine('Content-Type'));
+            $this->assertStringContainsString('__cf_bm=edge_stream_1', $res->headerLine('Set-Cookie'));
+
+            $chunks = [];
+            $res->readStreamChunks(static function (string $chunk) use (&$chunks): void {
+                $chunks[] = $chunk;
+            });
+            $this->assertSame("data: chunk1\n\ndata: chunk2\n\n", implode('', $chunks));
+        } finally {
+            fclose($pipes[0]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            proc_close($proc);
+        }
+
+        // Verify connection error surface through sendWithCurlStream cleanly
+        $this->expectException(\Refatbd\LaravelClaudeMirror\Exceptions\UpstreamRequestException::class);
+        (new GuzzleTransport())->send('POST', 'http://' . $address . '/v1/messages', [
+            'stream' => true,
+            'connect_timeout' => 1,
+            'read_timeout' => 2,
+            'body' => '{"ping":true}',
+        ]);
+    }
 }

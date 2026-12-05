@@ -68,7 +68,20 @@ class FailureTracker
 
     public function redactSecrets(string $text): string
     {
-        return mb_strimwidth(ClaudeUrlRewriter::scrubSecretTokens($text), 0, 500, '…');
+        $lower = strtolower($text);
+        if (str_contains($lower, '<html') && (str_contains($lower, 'just a moment') || str_contains($lower, 'challenges.cloudflare.com'))) {
+            return 'Cloudflare challenge HTML (HTTP 403) — enable curl_cffi Sidecar relay or attach cf_clearance cookie.';
+        }
+
+        $clean = ClaudeUrlRewriter::scrubSecretTokens($text);
+        if (str_contains($clean, '<') && str_contains($clean, '>')) {
+            $stripped = trim(preg_replace('/\s+/', ' ', strip_tags($clean)) ?? $clean);
+            if ($stripped !== '') {
+                $clean = $stripped;
+            }
+        }
+
+        return mb_strimwidth($clean, 0, 500, '…');
     }
 
     public function classifyProtocolFailure(\Throwable $error): ?string

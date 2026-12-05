@@ -13,12 +13,14 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Handles admin authorization (SaaS hook -> admin_key -> local-only fallback),
- * signed token-affinity cookies, host allowlist enforcement, and origin resolution.
+ * programmatic /v1 API key & signed browser control cookies, token-affinity cookies,
+ * host allowlist enforcement, and origin/scheme resolution.
  */
 class SecurityService
 {
     public const ADMIN_COOKIE = 'claude_mirror_admin';
     public const AFFINITY_COOKIE = 'claude_mirror_affinity';
+    public const CONTROL_COOKIE_NAME = 'claude_mirror_control';
     private const SECRET_SETTING_KEY = 'security.hmac_secret';
 
     public function authorizeAdmin(Request $request): bool
@@ -102,13 +104,192 @@ class SecurityService
             Cookie::SAMESITE_LAX
         ));
 
-        return $response;
+        return $this->attachControlCookie($response, $request);
     }
 
     public function clearAdminCookieResponse(Response $response): Response
     {
         $response->headers->clearCookie(self::ADMIN_COOKIE, '/');
         return $response;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public function configuredApiKeys(): array
+    {
+        $raw = (string) config('claude-mirror.api_key', '');
+        if (trim($raw) === '') {
+            return [];
+        }
+
+        return array_values(array_filter(array_map('trim', explode(',', $raw))));
+    }
+
+    public function matchesApiKey(?string $candidate): bool
+    {
+        if ($candidate === null || trim($candidate) === '') {
+            return false;
+        }
+
+        $trimmed = trim($candidate);
+        foreach ($this->configuredApiKeys() as $key) {
+            if (hash_equals($key, $trimmed)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function maskedApiKey(): string
+    {
+        $keys = $this->configuredApiKeys();
+        if ($keys === []) {
+            return 'Not Configured (Open Local Mode)';
+        }
+
+        $first = $keys[0];
+        if (strlen($first) <= 8) {
+            return str_repeat('*', strlen($first));
+        }
+
+        return substr($first, 0, 8) . str_repeat('*', max(8, strlen($first) - 8));
+    }
+
+    public function issueControlCookieValue(): string
+    {
+        $secret = $this->hmacSecret();
+        $nonce = substr(hash_hmac('sha256', 'claude-mirror-control-v1', $secret), 0, 24);
+        $sig = hash_hmac('sha256', $nonce, $secret);
+        return $nonce . '.' . $sig;
+    }
+
+    public function hasValidControlCookie(Request $request): bool
+    {
+        $raw = (string) $request->cookies->get(self::CONTROL_COOKIE_NAME, '');
+        if ($raw === '' || !str_contains($raw, '.')) {
+            return false;
+        }
+
+        return hash_equals($this->issueControlCookieValue(), $raw);
+    }
+
+    public function attachControlCookie(Response $response, Request $request): Response
+    {
+        $response->headers->setCookie(new Cookie(
+            self::CONTROL_COOKIE_NAME,
+            $this->issueControlCookieValue(),
+            now()->addDays(30)->getTimestamp(),
+            '/',
+            null,
+            $this->isSecureRequest($request),
+            true,
+            false,
+            Cookie::SAMESITE_LAX
+        ));
+
+        return $response;
+    }
+
+    public function authorizePublicApi(Request $request): bool
+    {
+        $customAuthenticator = ClaudeMirror::resolveApiKeyAuthenticator();
+        if ($customAuthenticator !== null) {
+            $token = $this->bearerToken($request);
+            if ($token !== null) {
+                $authResult = $customAuthenticator($token, $request);
+                if ($authResult !== false && $authResult !== null) {
+                    $request->attributes->set('claude_mirror.auth_context', $authResult);
+                    return true;
+                }
+
+                if ($this->matchesApiKey($token)) {
+                    $request->attributes->set('claude_mirror.auth_context', ['type' => 'static_api_key']);
+                    return true;
+                }
+
+                return false;
+            }
+
+            if ($this->hasValidControlCookie($request)) {
+                $request->attributes->set('claude_mirror.auth_context', ['type' => 'control_cookie']);
+                return true;
+            }
+
+            return false;
+        }
+
+        if ($this->configuredApiKeys() === []) {
+            if (app()->environment(['local', 'testing'])
+                || (bool) config('claude-mirror.api_allow_unauthenticated', false)) {
+                return true;
+            }
+
+            if ($this->hasValidControlCookie($request)) {
+                $request->attributes->set('claude_mirror.auth_context', ['type' => 'control_cookie']);
+                return true;
+            }
+
+            return false;
+        }
+
+        if ($this->matchesApiKey($this->bearerToken($request))) {
+            $request->attributes->set('claude_mirror.auth_context', ['type' => 'static_api_key']);
+            return true;
+        }
+
+        if ($this->hasValidControlCookie($request)) {
+            $request->attributes->set('claude_mirror.auth_context', ['type' => 'control_cookie']);
+            return true;
+        }
+
+        return false;
+    }
+
+    public function authorizeControlEndpoint(Request $request): bool
+    {
+        $customAuthenticator = ClaudeMirror::resolveApiKeyAuthenticator();
+        if ($customAuthenticator !== null) {
+            $token = $this->bearerToken($request);
+            if ($token !== null) {
+                $authResult = $customAuthenticator($token, $request);
+                if ($authResult !== false && $authResult !== null) {
+                    return true;
+                }
+                return $this->matchesApiKey($token);
+            }
+
+            return $this->hasAuthorizedAdminOrControlSession($request);
+        }
+
+        if ($this->configuredApiKeys() === []) {
+            if (app()->environment(['local', 'testing'])
+                || (bool) config('claude-mirror.api_allow_unauthenticated', false)) {
+                return true;
+            }
+
+            return $this->hasAuthorizedAdminOrControlSession($request);
+        }
+
+        if ($this->matchesApiKey($this->bearerToken($request))) {
+            return true;
+        }
+
+        return $this->hasAuthorizedAdminOrControlSession($request);
+    }
+
+    protected function hasAuthorizedAdminOrControlSession(Request $request): bool
+    {
+        if ($this->hasValidControlCookie($request)) {
+            return true;
+        }
+
+        if ($this->hasAdminKeyConfigured() && $this->hasValidAdminCookie($request)) {
+            return true;
+        }
+
+        return ClaudeMirror::resolveAdminAuthorizer() !== null && $this->authorizeAdmin($request);
     }
 
     public function signAffinity(int $tokenId): string
@@ -181,8 +362,7 @@ class SecurityService
 
     public function resolveMainOrigin(Request $request): string
     {
-        $proto = strtolower((string) ($request->headers->get('X-Forwarded-Proto') ?: $request->getScheme() ?: 'http'));
-        $scheme = str_starts_with($proto, 'https') ? 'https' : 'http';
+        $scheme = $this->resolveScheme($request);
 
         $configuredDomain = trim((string) config('claude-mirror.routes.domain', ''));
         $configuredDomain = preg_replace('#^https?://#i', '', $configuredDomain) ?? $configuredDomain;
@@ -223,17 +403,63 @@ class SecurityService
 
     public function resolveOrigin(Request $request): string
     {
-        $proto = strtolower((string) ($request->headers->get('X-Forwarded-Proto') ?: $request->getScheme() ?: 'http'));
-        $scheme = str_starts_with($proto, 'https') ? 'https' : 'http';
+        $scheme = $this->resolveScheme($request);
         $host = trim((string) ($request->headers->get('X-Forwarded-Host') ?: $request->getHttpHost() ?: '127.0.0.1'));
 
         return $scheme . '://' . $host;
     }
 
+    public function resolveBasePath(Request $request): string
+    {
+        $ctx = $request->attributes->get('claude_mirror_web_context');
+        if (is_array($ctx) && !empty($ctx['base_path']) && is_string($ctx['base_path'])) {
+            return '/' . trim($ctx['base_path'], '/');
+        }
+
+        $forwardedPrefix = trim((string) $request->headers->get('X-Forwarded-Prefix', ''));
+        if ($forwardedPrefix !== '') {
+            $clean = trim($forwardedPrefix, '/');
+            return $clean !== '' ? '/' . $clean : '';
+        }
+
+        $baseUrl = rtrim((string) $request->getBaseUrl(), '/');
+        if ($baseUrl !== '' && !str_ends_with($baseUrl, '.php')) {
+            return $baseUrl;
+        }
+
+        $appUrlPath = trim((string) parse_url((string) config('app.url', ''), PHP_URL_PATH), '/');
+        if ($appUrlPath !== '') {
+            return '/' . $appUrlPath;
+        }
+
+        return '';
+    }
+
+    public function resolveBaseUrl(Request $request): string
+    {
+        return $this->resolveOrigin($request) . $this->resolveBasePath($request);
+    }
+
     public function isSecureRequest(Request $request): bool
     {
+        $forceHttps = config('claude-mirror.server.force_https');
+        if (is_bool($forceHttps)) {
+            return $forceHttps;
+        }
+
         return $request->isSecure()
             || strtolower((string) $request->headers->get('X-Forwarded-Proto', '')) === 'https';
+    }
+
+    protected function resolveScheme(Request $request): string
+    {
+        $forceHttps = config('claude-mirror.server.force_https');
+        if (is_bool($forceHttps)) {
+            return $forceHttps ? 'https' : 'http';
+        }
+
+        $proto = strtolower((string) ($request->headers->get('X-Forwarded-Proto') ?: $request->getScheme() ?: 'http'));
+        return str_starts_with($proto, 'https') ? 'https' : 'http';
     }
 
     public function bearerToken(Request $request): ?string
@@ -242,7 +468,69 @@ class SecurityService
         if (preg_match('/^Bearer\s+(.+)$/i', trim($header), $m)) {
             return trim($m[1]);
         }
+
+        $xApiKey = trim((string) $request->headers->get('x-api-key', ''));
+        if ($xApiKey !== '') {
+            return $xApiKey;
+        }
+
+        $queryKey = trim((string) $request->query('api_key', ''));
+        if ($queryKey !== '') {
+            return $queryKey;
+        }
+
         return null;
+    }
+
+    /**
+     * Normalized OpenAI-compatible JSON error envelope.
+     *
+     * @return array<string, mixed>
+     */
+    public function apiErrorEnvelope(int $status, string $message, ?string $requestId = null, ?string $code = null): array
+    {
+        $type = match (true) {
+            $status === 401 => 'authentication_error',
+            $status === 429 => 'rate_limit_error',
+            $status >= 500 => 'api_error',
+            default => 'invalid_request_error',
+        };
+
+        return [
+            'error' => [
+                'message' => ClaudeUrlRewriter::scrubSecretTokens($message),
+                'type' => $type,
+                'param' => null,
+                'code' => $code ?? ($status === 429 ? 'rate_limit_exceeded' : 'mirror_error'),
+                'request_id' => $requestId,
+            ],
+        ];
+    }
+
+    /**
+     * Normalized Anthropic Messages API JSON error envelope.
+     *
+     * @return array<string, mixed>
+     */
+    public function anthropicErrorEnvelope(int $status, string $message, ?string $typeOverride = null): array
+    {
+        $type = $typeOverride ?? match ($status) {
+            400, 422 => 'invalid_request_error',
+            401 => 'authentication_error',
+            403 => 'permission_error',
+            404 => 'not_found_error',
+            429 => 'rate_limit_error',
+            529 => 'overloaded_error',
+            default => 'api_error',
+        };
+
+        return [
+            'type' => 'error',
+            'error' => [
+                'type' => $type,
+                'message' => ClaudeUrlRewriter::scrubSecretTokens($message),
+            ],
+        ];
     }
 
     public function deriveClientSessionMarker(ClaudeMirrorToken $token): string
@@ -258,7 +546,6 @@ class SecurityService
             return '00000000-0000-4000-8000-000000000000';
         }
 
-        // Set RFC 4122 version 4 and variant bits so client telemetry treats the ID as a valid UUIDv4.
         $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40);
         $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80);
 

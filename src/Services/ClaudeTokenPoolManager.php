@@ -113,7 +113,7 @@ class ClaudeTokenPoolManager implements ClaudeTokenPoolInterface
     }
 
     /**
-     * @return array{total: int, active: int, cooldown: int, disabled: int, active_requests: int}
+     * @return array{total: int, active: int, cooldown: int, disabled: int, active_requests: int, total_requests: int}
      */
     public function getPoolStats(): array
     {
@@ -125,7 +125,20 @@ class ClaudeTokenPoolManager implements ClaudeTokenPoolInterface
             'cooldown' => $tokens->where('status', 'cooldown')->count(),
             'disabled' => $tokens->whereIn('status', ['disabled', 'expired'])->count(),
             'active_requests' => (int) $tokens->sum('active_requests'),
+            'total_requests' => (int) $tokens->sum('total_requests'),
         ];
+    }
+
+    public function resetCounters(): void
+    {
+        ClaudeMirrorToken::query()->update([
+            'active_requests' => 0,
+            'consecutive_errors' => 0,
+            'cooldown_until' => null,
+            'last_error' => null,
+        ]);
+
+        ClaudeMirrorToken::where('status', 'cooldown')->update(['status' => 'active']);
     }
 
     protected function releaseExpiredCooldowns(): void
@@ -177,6 +190,10 @@ class ClaudeTokenPoolManager implements ClaudeTokenPoolInterface
      */
     protected function orderCandidates(Collection $tokens, string $strategy): Collection
     {
+        if ($strategy === 'random') {
+            return $tokens->shuffle()->values();
+        }
+
         if ($strategy === 'round_robin') {
             return $tokens->sortBy([
                 ['last_used_at', 'asc'],

@@ -129,6 +129,9 @@ class ClaudeApiProxyController extends Controller
         }
 
         $status = $upstream->statusCode();
+        if ($status < 400 && $status !== 302 && ($ctx['token'] ?? null) instanceof \Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken) {
+            $this->claudeClient->captureEdgeCookiesFromHeaders($ctx['token'], $upstream->headers());
+        }
         $contentType = $upstream->headerLine('Content-Type') ?: 'application/json';
 
         if ($status < 300 && stripos($contentType, 'text/event-stream') !== false) {

@@ -231,6 +231,9 @@ class ClaudeBrowserProxyController extends Controller
         }
 
         $status = $upstream->statusCode();
+        if ($status < 400 && $status !== 302 && ($ctx['token'] ?? null) instanceof \Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken) {
+            $this->claudeClient->captureEdgeCookiesFromHeaders($ctx['token'], $upstream->headers());
+        }
         $contentType = $upstream->headerLine('Content-Type') ?: 'text/html; charset=utf-8';
         $rawBody = $upstream->body();
 
@@ -396,7 +399,7 @@ class ClaudeBrowserProxyController extends Controller
     protected function shouldCacheStaticAssets(): bool
     {
         return (bool) config('claude-mirror.cache.static_assets', true)
-            && (bool) config('claude-mirror.cache.assets_in_redis', true);
+            && (!$this->cache->isRedisActive() || (bool) config('claude-mirror.cache.assets_in_redis', true));
     }
 
     protected function buildStaticAssetCacheKey(

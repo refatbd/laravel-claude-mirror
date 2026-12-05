@@ -251,4 +251,89 @@ class AdminControllerTest extends TestCase
         $this->assertSame('org-pro', $curlToken->org_id);
         $this->assertSame('pro', $curlToken->plan_type);
     }
+
+    public function test_admin_can_edit_token_user_agent_cf_clearance_and_proxy_without_secret_leaks(): void
+    {
+        $this->app->instance(ClaudeTransportInterface::class, new class implements ClaudeTransportInterface {
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                return new TransportResponse(200, ['Content-Type' => ['application/json']], json_encode([
+                    ['uuid' => 'org-edit-1', 'name' => 'Edited Org', 'capabilities' => ['chat', 'claude_pro']],
+                ], JSON_THROW_ON_ERROR));
+            }
+        });
+
+        $token = ClaudeMirrorToken::create([
+            'name' => 'Editable Account',
+            'session_key' => 'sk-ant-sid01-edit-secret-999',
+            'org_id' => 'org-edit-1',
+            'status' => 'active',
+        ]);
+
+        // Pre-render checks labels & empty secret defaults
+        $html = (string) $this->get('/claude-mirror/admin')->assertStatus(200)->getContent();
+        $this->assertStringContainsString('id="tok_edit_row_' . $token->id . '"', $html);
+        $this->assertStringContainsString('<label for="tok_edit_ua_' . $token->id . '">', $html);
+        $this->assertStringContainsString('<label for="tok_edit_cf_' . $token->id . '">', $html);
+        $this->assertStringContainsString('Use Current Browser UA', $html);
+        $this->assertStringContainsString('cf_clearance: None', $html);
+        $this->assertStringContainsString('UA: Default', $html);
+        $this->assertStringNotContainsString('sk-ant-sid01-edit-secret-999', $html);
+
+        // Update label, UA, cf_clearance (with prefix/injection cleanup), proxy, and verify
+        $this->post('/claude-mirror/admin/tokens/' . $token->id . '/update', [
+            'name' => 'Updated Label',
+            'user_agent' => "Mozilla/5.0 Chrome/133\r\nInjected: 1",
+            'cf_clearance' => 'cf_clearance=cf-secret-xyz; evil=1',
+            'proxy_url' => 'socks5://user:pass@127.0.0.1:1080',
+            'verify_after_save' => '1',
+        ])->assertRedirect('/claude-mirror/admin');
+
+        $fresh = $token->fresh();
+        $this->assertSame('Updated Label', $fresh->name);
+        $this->assertSame('Mozilla/5.0 Chrome/133Injected: 1', $fresh->user_agent);
+        $this->assertSame('cf-secret-xyz', $fresh->cf_clearance);
+        $this->assertSame('socks5://user:pass@127.0.0.1:1080', $fresh->proxy_url);
+        $this->assertSame('pro', $fresh->plan_type);
+
+        // Leaving secret inputs blank preserves stored cf_clearance and proxy_url; raw secrets never leak to HTML
+        $afterHtml = (string) $this->get('/claude-mirror/admin')->assertStatus(200)->getContent();
+        $this->assertStringContainsString('cf_clearance: Set', $afterHtml);
+        $this->assertStringContainsString('UA: Custom', $afterHtml);
+        $this->assertStringContainsString('Proxy: Custom', $afterHtml);
+        $this->assertStringNotContainsString('cf-secret-xyz', $afterHtml);
+        $this->assertStringNotContainsString('user:pass@127.0.0.1:1080', $afterHtml);
+
+        $this->post('/claude-mirror/admin/tokens/' . $token->id . '/update', [
+            'name' => 'Kept Secrets',
+            'user_agent' => 'Mozilla/5.0 Chrome/134',
+            'cf_clearance' => '',
+            'proxy_url' => '',
+        ])->assertRedirect('/claude-mirror/admin');
+
+        $fresh2 = $token->fresh();
+        $this->assertSame('Kept Secrets', $fresh2->name);
+        $this->assertSame('Mozilla/5.0 Chrome/134', $fresh2->user_agent);
+        $this->assertSame('cf-secret-xyz', $fresh2->cf_clearance);
+        $this->assertSame('socks5://user:pass@127.0.0.1:1080', $fresh2->proxy_url);
+
+        // Reject invalid proxy URL scheme without modifying fields
+        $this->post('/claude-mirror/admin/tokens/' . $token->id . '/update', [
+            'name' => 'Should Not Save',
+            'proxy_url' => 'javascript://bad-proxy',
+        ])->assertRedirect('/claude-mirror/admin');
+        $this->assertSame('Kept Secrets', $token->fresh()->name);
+
+        // Explicit clear checkboxes remove stored secrets & UA override
+        $this->post('/claude-mirror/admin/tokens/' . $token->id . '/update', [
+            'user_agent' => '',
+            'clear_cf_clearance' => '1',
+            'clear_proxy_url' => '1',
+        ])->assertRedirect('/claude-mirror/admin');
+
+        $cleared = $token->fresh();
+        $this->assertNull($cleared->user_agent);
+        $this->assertNull($cleared->cf_clearance);
+        $this->assertNull($cleared->proxy_url);
+    }
 }

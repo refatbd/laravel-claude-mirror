@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to `refatbd/laravel-claude-mirror` will be documented in this file.
+
+## [2.0.0] - 2026-12-05
+
+### Added
+- **5-Menu Production Control Suite (`resources/views/partials/nav.php`):**
+  - Unified Light-Mode navigation linking `Claude Web`, `Playground` (`/claude-mirror/playground`), `API Docs` (`/claude-mirror/api-docs` with local offline OpenAPI `3.1.0` Swagger UI), `Settings & Admin Dashboard` (`/claude-mirror/admin`), and searchable `Help & About` (`/claude-mirror/help`).
+- **Dual-Protocol `/v1` API Gateway (`ClaudeGatewayService`, `ApiGatewayController`, `ClaudeModelCatalog`):**
+  - Native Anthropic `POST /v1/messages`, OpenAI-compatible `POST /v1/chat/completions` adapter, `GET /v1/models`, and `GET /v1/capabilities`.
+  - Stateful conversation continuity & auto-rebase via `claude_mirror_conversations`, image/binary uploads via `POST /claude-mirror/api/files`, and `ClaudeMirror::authenticateApiKeyUsing()` SaaS billing/auth hook.
+- **Zero-Python Native HTTP/2 Streaming & Cloudflare Continuity:**
+  - `GuzzleTransport` streams SSE via native PHP `curl_multi` with `CURL_HTTP_VERSION_2TLS` (avoiding Guzzle's HTTP/1.1 `StreamHandler` fallback) alongside optional `sidecar/claude_tls_relay.py`.
+  - Automatic capture and scoped reuse of Cloudflare edge continuity cookies (`__cf_bm`, `_cfuvid`, `__cfruid`) in `MirrorCache`, plus one-shot stale `cf_clearance` self-healing in `ClaudeGatewayService`.
+- **Per-Account `Edit` Drawer & Auto-Import (`AdminController` + `admin.php`):**
+  - Drag/drop or `Ctrl+V` paste support for `calude.txt`, Cookie-Editor JSON exports (including UTF-8 BOM), Netscape cookies, and DevTools `cURL` commands.
+  - Inline `Edit` drawer for updating account `name`, `user_agent` (with 1-click **Use Current Browser UA**), `cf_clearance`, and per-account proxy without re-importing `sessionKey`.
+- **Help Portal & Beginner Setup Guide (`resources/views/help.php`):**
+  - Expanded `/claude-mirror/help` with a 13-section interactive sticky sidebar TOC (`scroll-margin-top`, `IntersectionObserver`, search auto-reset), step-by-step `Cookie-Editor` JSON export walkthrough, HTTP/2 vs Sidecar guide, full `.env` reference, and `ClaudeMirror` SaaS hook documentation.
+- **Static Asset Fallback Caching (`ClaudeBrowserProxyController`, `ClaudeApiProxyController`):**
+  - Enabled disk static-asset caching cleanly when Redis is disabled or in database fallback mode (`shouldCacheStaticAssets()`), while safely reusing HTTP/2 `curl_multi` upstream transport for chat history rendering.
+- **Universal Server & Dynamic Runtime Control:**
+  - `php artisan claude-mirror:install`, `claude-mirror:server` (`apache`, `webuzo`, `nginx`, `litespeed`, `openlitespeed`, `caddy`, `frankenphp`, `octane`), and `claude-mirror:tokens:probe`.
+  - Live database-backed overrides (`DynamicConfigService`) for transport, proxy, artifacts mode, Redis (`auto | enabled | disabled`), CORS, pool concurrency, and rate limiting.
+
+### Security
+- Protected `/claude-mirror/playground` and `claude_mirror_control` cookie issuance behind `AuthorizeAdmin`.
+- Enforced fail-closed `401` on `/v1/*` and `/claude-mirror/api/*` in non-local/non-testing environments when neither `CLAUDE_MIRROR_API_KEY` nor `ClaudeMirror::authenticateApiKeyUsing()` is configured.
+- Sanitized cookie headers and never rendered `sessionKey`, `cf_clearance`, or proxy secrets back into Admin HTML.

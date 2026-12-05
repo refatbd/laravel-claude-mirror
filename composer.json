@@ -1,13 +1,19 @@
 {
     "name": "refatbd/laravel-claude-mirror",
-    "description": "High-performance Claude.ai Web UI reverse proxy for Laravel with encrypted sessionKey pooling, Artifact origin rewriting, pluggable HTTP/TLS transport, and SaaS integration hooks.",
+    "description": "High-performance Claude.ai Web UI reverse proxy and Anthropic/OpenAI-compatible /v1 API gateway for Laravel with encrypted sessionKey pooling, HTTP/2 streaming, Artifacts origin rewriting, and SaaS integration hooks.",
     "keywords": [
         "refatbd",
         "laravel",
         "claude",
         "anthropic",
+        "openai-compatible",
+        "api-gateway",
         "reverse-proxy",
-        "mirror"
+        "mirror",
+        "streaming",
+        "sse",
+        "saas",
+        "multi-tenant"
     ],
     "homepage": "https://github.com/refatbd/laravel-claude-mirror",
     "license": "MIT",
@@ -36,7 +42,8 @@
         "phpunit/phpunit": "^10.5|^11.0|^12.0"
     },
     "suggest": {
-        "ext-redis": "Recommended for high-concurrency Redis caching and atomic counters",
+        "ext-curl": "Required for native Pure-PHP HTTP/2 ALPN streaming in GuzzleTransport",
+        "ext-redis": "Recommended in Webuzo PHP Extensions for high-concurrency Redis caching and distributed token locks",
         "predis/predis": "Pure-PHP Redis client (^2.2|^3.0) when phpredis extension is not enabled"
     },
     "autoload": {

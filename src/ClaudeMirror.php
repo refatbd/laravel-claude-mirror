@@ -17,6 +17,9 @@ class ClaudeMirror
     /** @var (callable(\Illuminate\Http\Request): bool)|null */
     protected static $adminAuthorizer = null;
 
+    /** @var (callable(string, \Illuminate\Http\Request): mixed)|null */
+    protected static $apiKeyAuthenticator = null;
+
     /** @var (callable(\Illuminate\Http\Request): ?bool)|null */
     protected static $proxyRequestGuard = null;
 
@@ -69,6 +72,16 @@ class ClaudeMirror
     public static function resolveAdminAuthorizer(): ?callable
     {
         return static::$adminAuthorizer;
+    }
+
+    public static function authenticateApiKeyUsing(?callable $callback): void
+    {
+        static::$apiKeyAuthenticator = $callback;
+    }
+
+    public static function resolveApiKeyAuthenticator(): ?callable
+    {
+        return static::$apiKeyAuthenticator;
     }
 
     public static function shouldProxyRequestUsing(?callable $callback): void

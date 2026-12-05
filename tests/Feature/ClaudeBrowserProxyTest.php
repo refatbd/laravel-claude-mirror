@@ -164,5 +164,17 @@ class ClaudeBrowserProxyTest extends TestCase
         $data2 = $this->get('/_next/data/build-99/new.json');
         $data2->assertStatus(200);
         $this->assertCount(5, $captured);
+
+        // 5. /favicon.ico: cached server-side & immutable in browser without touching token pool
+        $beforeFavicon = (int) $token->fresh()->total_requests;
+        $fav1 = $this->get('/favicon.ico');
+        $fav1->assertStatus(200);
+        $this->assertStringContainsString('immutable', strtolower((string) $fav1->headers->get('Cache-Control')));
+        $this->assertSame('Host', $fav1->headers->get('Vary'));
+
+        $fav2 = $this->get('/favicon.ico');
+        $fav2->assertStatus(200);
+        $this->assertCount(6, $captured);
+        $this->assertSame($beforeFavicon, (int) $token->fresh()->total_requests);
     }
 }

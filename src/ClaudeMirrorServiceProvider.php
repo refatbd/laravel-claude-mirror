@@ -11,12 +11,18 @@ use Refatbd\LaravelClaudeMirror\Commands\AddTokenCommand;
 use Refatbd\LaravelClaudeMirror\Commands\HealthCheckCommand;
 use Refatbd\LaravelClaudeMirror\Commands\InstallCommand;
 use Refatbd\LaravelClaudeMirror\Commands\ListTokensCommand;
+use Refatbd\LaravelClaudeMirror\Commands\ProbeTokensCommand;
+use Refatbd\LaravelClaudeMirror\Commands\ServerSetupCommand;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTokenPoolInterface;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
 use Refatbd\LaravelClaudeMirror\Http\Middleware\AuthorizeAdmin;
 use Refatbd\LaravelClaudeMirror\Http\Middleware\PrepareClaudeMirrorRuntime;
+use Refatbd\LaravelClaudeMirror\Http\Middleware\ProtectControlEndpoints;
+use Refatbd\LaravelClaudeMirror\Http\Middleware\ValidateApiKey;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeBrowserPatchManager;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeClient;
+use Refatbd\LaravelClaudeMirror\Services\ClaudeGatewayService;
+use Refatbd\LaravelClaudeMirror\Services\ClaudeModelCatalog;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeStreamObserver;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeTokenInputParser;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeTokenPoolManager;
@@ -52,7 +58,8 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
         $this->app->bind(ClaudeTransportInterface::class, fn ($app) => $app->make(TransportManager::class));
 
         $this->app->bind(ClaudeClient::class, fn ($app) => new ClaudeClient(
-            $app->make(ClaudeTransportInterface::class)
+            $app->make(ClaudeTransportInterface::class),
+            $app->make(MirrorCache::class)
         ));
 
         $this->app->singleton(ClaudeTokenPoolManager::class, fn ($app) => new ClaudeTokenPoolManager(
@@ -67,6 +74,22 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
         ));
         // Bind non-singleton so persistent Octane/FrankenPHP workers never reuse SSE state across requests.
         $this->app->bind(ClaudeStreamObserver::class, fn () => new ClaudeStreamObserver());
+
+        $this->app->bind(ClaudeModelCatalog::class, fn ($app) => new ClaudeModelCatalog(
+            null,
+            null,
+            $app->make(MirrorCache::class)
+        ));
+
+        $this->app->bind(ClaudeGatewayService::class, fn ($app) => new ClaudeGatewayService(
+            $app->make(ClaudeTokenPoolManager::class),
+            null,
+            null,
+            null,
+            $app->make(FailureTracker::class),
+            $app->make(SecurityService::class),
+            $app->make(ClaudeUrlRewriter::class)
+        ));
     }
 
     public function boot(): void
@@ -79,6 +102,7 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
         $unencryptedCookies = [
             SecurityService::AFFINITY_COOKIE,
             SecurityService::ADMIN_COOKIE,
+            SecurityService::CONTROL_COOKIE_NAME,
             AdminController::FLASH_COOKIE,
         ];
         if (method_exists(EncryptCookies::class, 'except')) {
@@ -92,6 +116,8 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
             $router = $this->app->make('router');
             $router->aliasMiddleware('claude-mirror.admin', AuthorizeAdmin::class);
             $router->aliasMiddleware('claude-mirror.runtime', PrepareClaudeMirrorRuntime::class);
+            $router->aliasMiddleware('claude-mirror.api_key', ValidateApiKey::class);
+            $router->aliasMiddleware('claude-mirror.control', ProtectControlEndpoints::class);
         }
 
         if (ClaudeMirror::$registersRoutes) {
@@ -120,6 +146,8 @@ class ClaudeMirrorServiceProvider extends ServiceProvider
                 AddTokenCommand::class,
                 ListTokensCommand::class,
                 HealthCheckCommand::class,
+                ProbeTokensCommand::class,
+                ServerSetupCommand::class,
             ]);
         }
     }

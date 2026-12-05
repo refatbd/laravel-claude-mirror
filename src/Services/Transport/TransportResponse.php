@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Refatbd\LaravelClaudeMirror\Services\Transport;
 
+use Closure;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
 
@@ -20,7 +21,8 @@ class TransportResponse
     public function __construct(
         protected int $status,
         protected array $headers = [],
-        protected StreamInterface|string|null $bodyStream = null
+        protected StreamInterface|string|null $bodyStream = null,
+        protected ?Closure $streamDriver = null
     ) {
         if (is_string($bodyStream)) {
             $this->cachedBody = $bodyStream;
@@ -67,6 +69,15 @@ class TransportResponse
             return $this->cachedBody;
         }
 
+        if ($this->streamDriver !== null) {
+            $buf = '';
+            $this->readStreamChunks(static function (string $chunk) use (&$buf): void {
+                $buf .= $chunk;
+            });
+            $this->cachedBody = $buf;
+            return $this->cachedBody;
+        }
+
         if ($this->bodyStream instanceof StreamInterface) {
             $this->cachedBody = (string) $this->bodyStream;
             return $this->cachedBody;
@@ -84,6 +95,13 @@ class TransportResponse
             if ($this->cachedBody !== '') {
                 $onChunk($this->cachedBody);
             }
+            return;
+        }
+
+        if ($this->streamDriver !== null) {
+            $driver = $this->streamDriver;
+            $this->streamDriver = null;
+            $driver($onChunk);
             return;
         }
 

@@ -95,4 +95,78 @@ class ClaudeClientTest extends TestCase
         $this->assertStringNotContainsString('spoofed', $withExtras);
         $this->assertStringNotContainsString('claude_mirror_affinity', $withExtras);
     }
+
+    public function test_captures_edge_cookies_and_preserves_explicit_credentials(): void
+    {
+        $calls = 0;
+        $transport = new class ($calls) implements ClaudeTransportInterface {
+            public function __construct(private int &$calls) {}
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->calls++;
+                if ($this->calls === 1) {
+                    return new TransportResponse(
+                        200,
+                        [
+                            'Set-Cookie' => [
+                                '__cf_bm=edge_bm_token_123; Path=/; HttpOnly',
+                                '_cfuvid=cfuvid_val_456; Path=/',
+                                'sessionKey=evil-hijack-key; Path=/',
+                                'evil_tracker=ignoreme; Path=/',
+                            ],
+                        ],
+                        '[{"uuid":"org-1111","name":"Personal","capabilities":["chat"]}]'
+                    );
+                }
+
+                return new TransportResponse(200, [], '[]');
+            }
+        };
+
+        $client = new ClaudeClient($transport);
+        $orgs = $client->fetchOrganizations('sk-ant-sid01-edge-test');
+        $this->assertCount(1, $orgs);
+
+        $tokenWithoutClearance = ClaudeMirrorToken::create([
+            'name' => 'No Clearance',
+            'session_key' => 'sk-ant-sid01-edge-test',
+            'org_id' => 'org-1111',
+            'status' => 'active',
+        ]);
+
+        // Captured during fetchOrganizations via sessionKey cache key
+        $headerAfterOrg = $client->buildUpstreamCookieHeader($tokenWithoutClearance);
+        $this->assertStringContainsString('sessionKey=sk-ant-sid01-edge-test', $headerAfterOrg);
+        $this->assertStringContainsString('__cf_bm=edge_bm_token_123', $headerAfterOrg);
+        $this->assertStringContainsString('_cfuvid=cfuvid_val_456', $headerAfterOrg);
+        $this->assertStringNotContainsString('evil-hijack-key', $headerAfterOrg);
+        $this->assertStringNotContainsString('evil_tracker', $headerAfterOrg);
+
+        // Capture cf_clearance from upstream response when token has none
+        $client->captureEdgeCookiesFromHeaders($tokenWithoutClearance, [
+            'Set-Cookie' => ['cf_clearance=cf_edge_issued_789; Path=/'],
+        ]);
+        $headerWithIssuedCf = $client->buildUpstreamCookieHeader($tokenWithoutClearance);
+        $this->assertStringContainsString('cf_clearance=cf_edge_issued_789', $headerWithIssuedCf);
+
+        // Explicit DB cf_clearance takes strict priority and is never overwritten by Set-Cookie
+        $tokenWithClearance = ClaudeMirrorToken::create([
+            'name' => 'Explicit Clearance',
+            'session_key' => 'sk-ant-sid01-explicit-test',
+            'cf_clearance' => 'cf-db-explicit-999',
+            'org_id' => 'org-2222',
+            'status' => 'active',
+        ]);
+        $client->captureEdgeCookiesFromHeaders($tokenWithClearance, [
+            'Set-Cookie' => [
+                'cf_clearance=cf-should-not-override',
+                '__cf_bm=edge_bm_explicit_555',
+            ],
+        ]);
+        $headerExplicit = $client->buildUpstreamCookieHeader($tokenWithClearance);
+        $this->assertStringContainsString('cf_clearance=cf-db-explicit-999', $headerExplicit);
+        $this->assertStringNotContainsString('cf-should-not-override', $headerExplicit);
+        $this->assertStringContainsString('__cf_bm=edge_bm_explicit_555', $headerExplicit);
+    }
 }
