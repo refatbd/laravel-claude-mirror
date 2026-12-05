@@ -124,6 +124,16 @@ class AdminController extends Controller
     public function storeToken(Request $request): Response
     {
         $rawInput = (string) $request->input('session_input', '');
+        if (trim($rawInput) === '' && $request->hasFile('session_file')) {
+            $uploaded = $request->file('session_file');
+            if ($uploaded && $uploaded->isValid()) {
+                $realPath = $uploaded->getRealPath();
+                $rawInput = ($realPath !== false && is_file($realPath))
+                    ? (string) file_get_contents($realPath)
+                    : $uploaded->getContent();
+            }
+        }
+
         try {
             $parsed = $this->parser->parse($rawInput);
         } catch (\Throwable $e) {
@@ -131,7 +141,7 @@ class AdminController extends Controller
         }
 
         $cfClearance = trim((string) $request->input('cf_clearance', '')) ?: $parsed['cf_clearance'];
-        $userAgent = trim((string) $request->input('user_agent', '')) ?: null;
+        $userAgent = trim((string) $request->input('user_agent', '')) ?: ($parsed['user_agent'] ?? null);
         $proxyUrl = trim((string) $request->input('proxy_url', '')) ?: null;
         $skipVerify = $request->boolean('skip_verify', false);
 
@@ -141,14 +151,27 @@ class AdminController extends Controller
         $orgId = $parsed['org_id'] ?: $existing?->org_id;
         $planType = $existing?->plan_type ?: 'free';
         $meta = is_array($existing?->account_meta) ? $existing->account_meta : [];
+        $selectedOrgName = null;
 
         if (!$skipVerify) {
             try {
                 $orgs = $this->client->fetchOrganizations($parsed['session_key'], $cfClearance, $userAgent, $proxyUrl);
-                $preferred = $this->client->selectPreferredOrganization($orgs);
-                if ($preferred) {
-                    $orgId = (string) ($preferred['uuid'] ?? $orgId);
-                    $planType = $this->client->inferPlanType($preferred);
+                $matchedOrg = null;
+                if ($parsed['org_id']) {
+                    foreach ($orgs as $candidateOrg) {
+                        if (is_array($candidateOrg) && ($candidateOrg['uuid'] ?? null) === $parsed['org_id']) {
+                            $matchedOrg = $candidateOrg;
+                            break;
+                        }
+                    }
+                }
+                $selected = $matchedOrg ?? $this->client->selectPreferredOrganization($orgs);
+                if ($selected) {
+                    $orgId = (string) ($selected['uuid'] ?? $orgId);
+                    $planType = $this->client->inferPlanType($selected);
+                    $selectedOrgName = !empty($selected['name']) && is_string($selected['name'])
+                        ? trim($selected['name'])
+                        : null;
                 }
                 $meta['organizations'] = $orgs;
             } catch (\Throwable $e) {
@@ -157,10 +180,13 @@ class AdminController extends Controller
             }
         }
 
+        $resolvedName = trim((string) $request->input('name', ''))
+            ?: (($parsed['name'] ?? null) ?: ($existing?->name ?: ($selectedOrgName ?: 'Claude Account')));
+
         $token = ClaudeMirrorToken::updateOrCreate(
             ['token_hash' => $hash],
             [
-                'name' => trim((string) $request->input('name', '')) ?: ($existing?->name ?: 'Claude Account'),
+                'name' => $resolvedName,
                 'session_key' => $parsed['session_key'],
                 'cf_clearance' => $cfClearance ?: $existing?->cf_clearance,
                 'user_agent' => $userAgent ?: $existing?->user_agent,

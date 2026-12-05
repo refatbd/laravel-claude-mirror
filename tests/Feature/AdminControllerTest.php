@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Refatbd\LaravelClaudeMirror\Tests\Feature;
 
+use Illuminate\Http\UploadedFile;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
 use Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken;
 use Refatbd\LaravelClaudeMirror\Services\FailureTracker;
@@ -199,5 +200,55 @@ class AdminControllerTest extends TestCase
         config()->set('claude-mirror.admin.key', 'secret-panel-key');
         $loginHtml = (string) $this->get('/claude-mirror/admin/login')->assertStatus(200)->getContent();
         $this->assertStringContainsString('autocomplete="current-password"', $loginHtml);
+    }
+
+    public function test_admin_auto_configures_from_uploaded_file_or_pasted_export_with_name_org_and_user_agent(): void
+    {
+        $this->app->instance(ClaudeTransportInterface::class, new class implements ClaudeTransportInterface {
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                return new TransportResponse(200, ['Content-Type' => ['application/json']], json_encode([
+                    ['uuid' => 'org-console', 'name' => 'Console Free', 'capabilities' => ['chat']],
+                    ['uuid' => 'org-pro', 'name' => 'Tool Pro', 'capabilities' => ['chat', 'claude_pro']],
+                ], JSON_THROW_ON_ERROR));
+            }
+        });
+
+        $adminHtml = (string) $this->get('/claude-mirror/admin')->assertStatus(200)->getContent();
+        $this->assertStringContainsString('enctype="multipart/form-data"', $adminHtml);
+        $this->assertStringContainsString('id="tok_session_file"', $adminHtml);
+        $this->assertStringContainsString('id="tok_dropzone"', $adminHtml);
+        $this->assertStringContainsString('id="tok_auto_submit"', $adminHtml);
+
+        $jwtPayload = rtrim(strtr(base64_encode('{"name":"Refat Export"}'), '+/', '-_'), '=');
+        $fileContent = "\xEF\xBB\xBF" . json_encode([
+            ['name' => 'routingHint', 'value' => 'sk-ant-rh-hdr.' . $jwtPayload . '.sig'],
+            ['name' => 'lastActiveOrg', 'value' => 'org-console'],
+            ['name' => 'sessionKey', 'value' => 'sk-ant-sid02-uploaded-file-token'],
+        ], JSON_THROW_ON_ERROR);
+
+        $file = UploadedFile::fake()->createWithContent('calude.txt', $fileContent);
+        $this->post('/claude-mirror/admin/tokens', [
+            'session_file' => $file,
+        ])->assertRedirect('/claude-mirror/admin');
+
+        $token = ClaudeMirrorToken::first();
+        $this->assertNotNull($token);
+        $this->assertSame('Refat Export', $token->name);
+        $this->assertSame('org-console', $token->org_id);
+        $this->assertSame('free', $token->plan_type);
+        $this->assertSame('active', $token->status);
+
+        // Pasting cURL/headers with User-Agent auto-configures user_agent too
+        $this->post('/claude-mirror/admin/tokens', [
+            'session_input' => "curl 'https://claude.ai/api/organizations' -H 'user-agent: Mozilla/5.0 PastedUA/1.0' -H 'cookie: sessionKey=sk-ant-sid02-curl-paste; cf_clearance=cf-curl-1; lastActiveOrg=org-pro'",
+        ])->assertRedirect('/claude-mirror/admin');
+
+        $curlToken = ClaudeMirrorToken::orderByDesc('id')->first();
+        $this->assertNotNull($curlToken);
+        $this->assertSame('Mozilla/5.0 PastedUA/1.0', $curlToken->user_agent);
+        $this->assertSame('cf-curl-1', $curlToken->cf_clearance);
+        $this->assertSame('org-pro', $curlToken->org_id);
+        $this->assertSame('pro', $curlToken->plan_type);
     }
 }

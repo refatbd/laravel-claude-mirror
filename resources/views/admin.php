@@ -69,6 +69,12 @@ $maxConcurrent = (int) ($config['pool']['max_concurrent_per_token'] ?? 5);
     .diag-note { color: #b91c1c; font-size: 11px; margin-top: 4px; max-width: 280px; word-break: break-word; }
     .sub-note { color: var(--muted); font-size: 11px; margin-top: 2px; }
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); border: 0; }
+    .dropzone { border: 1.5px dashed #cbd5e1; border-radius: 10px; padding: 10px 12px; background: var(--bg); margin-bottom: 10px; transition: border-color .15s, background .15s; }
+    .dropzone.is-dragover { border-color: #0f172a; background: #f1f5f9; }
+    .dropzone-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .file-input-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
+    .detect-box { margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 12px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; display: none; }
+    .detect-box.is-visible { display: block; }
   </style>
 </head>
 <body>
@@ -110,25 +116,38 @@ $maxConcurrent = (int) ($config['pool']['max_concurrent_per_token'] ?? 5);
     </div>
 
     <div class="grid-2">
-      <div class="card">
+      <div class="card" id="tok_card">
         <h2>Add / Update Claude Session</h2>
-        <form method="post" action="<?= $e($adminUrl . '/tokens') ?>">
+        <form id="tok_form" method="post" action="<?= $e($adminUrl . '/tokens') ?>" enctype="multipart/form-data">
           <?= $csrf ?>
+          <div id="tok_dropzone" class="dropzone">
+            <div class="dropzone-row">
+              <div>
+                <div style="font-size:12px;font-weight:600;color:#334155;">Quick Import (<code>calude.txt</code> / Cookie JSON / cURL / Header)</div>
+                <div class="sub-note">Drop a file, choose file, or press <code>Ctrl+V</code> to paste a file or full export text</div>
+              </div>
+              <label for="tok_session_file" class="btn" style="margin:0;width:auto;">Choose File</label>
+              <input id="tok_session_file" class="file-input-hidden" type="file" name="session_file" accept=".txt,.json,.har,text/plain,application/json">
+            </div>
+            <div id="tok_detect_status" class="detect-box" aria-live="polite"></div>
+          </div>
+
           <label for="tok_name">Account Label</label>
-          <input id="tok_name" type="text" name="name" autocomplete="off" placeholder="Personal Claude Pro">
+          <input id="tok_name" type="text" name="name" autocomplete="off" placeholder="Auto-detected if blank (e.g. Personal Claude Pro)">
 
           <label for="tok_session_input">sessionKey, Cookie Header, or Cookie JSON Export</label>
-          <textarea id="tok_session_input" name="session_input" autocomplete="off" placeholder="sk-ant-sid01-... OR Cookie: sessionKey=...; cf_clearance=..." required></textarea>
+          <textarea id="tok_session_input" name="session_input" autocomplete="off" placeholder="Paste sk-ant-sid..., Cookie: ..., cURL, or full calude.txt JSON export"></textarea>
 
           <label for="tok_cf_clearance">Optional cf_clearance Cookie</label>
-          <input id="tok_cf_clearance" type="text" name="cf_clearance" autocomplete="off" placeholder="Leave blank if auto-parsed or not required">
+          <input id="tok_cf_clearance" type="text" name="cf_clearance" autocomplete="off" placeholder="Auto-detected if present in export">
 
           <label for="tok_user_agent">Optional User-Agent Override (must match cf_clearance browser)</label>
-          <input id="tok_user_agent" type="text" name="user_agent" autocomplete="off" placeholder="Mozilla/5.0 ...">
+          <input id="tok_user_agent" type="text" name="user_agent" autocomplete="off" placeholder="Auto-detected from cURL/headers or leave default">
 
           <label for="tok_proxy_url">Optional Per-Account Proxy URL</label>
           <input id="tok_proxy_url" type="text" name="proxy_url" autocomplete="off" placeholder="socks5://127.0.0.1:1080 or http://...">
 
+          <label class="check-row" for="tok_auto_submit"><input id="tok_auto_submit" type="checkbox" checked> Auto-verify &amp; configure immediately on file drop / paste</label>
           <label class="check-row" for="tok_skip_verify"><input id="tok_skip_verify" type="checkbox" name="skip_verify" value="1"> Skip live /api/organizations check on save</label>
           <div style="margin-top: 12px;"><button type="submit" class="btn btn-primary">Verify &amp; Save Session</button></div>
         </form>
@@ -290,5 +309,264 @@ $maxConcurrent = (int) ($config['pool']['max_concurrent_per_token'] ?? 5);
       <?php endif; ?>
     </div>
   </div>
+  <script>
+  (function () {
+    var form = document.getElementById('tok_form');
+    var card = document.getElementById('tok_card');
+    var dropzone = document.getElementById('tok_dropzone');
+    var fileInput = document.getElementById('tok_session_file');
+    var sessionInput = document.getElementById('tok_session_input');
+    var nameInput = document.getElementById('tok_name');
+    var cfInput = document.getElementById('tok_cf_clearance');
+    var uaInput = document.getElementById('tok_user_agent');
+    var autoSubmit = document.getElementById('tok_auto_submit');
+    var statusBox = document.getElementById('tok_detect_status');
+    if (!form || !sessionInput) return;
+
+    var submitting = false;
+
+    function decodeJwtName(rh) {
+      if (typeof rh !== 'string') return '';
+      var clean = rh.trim();
+      if (clean.indexOf('sk-ant-rh-') === 0) clean = clean.slice(10);
+      var parts = clean.split('.');
+      if (parts.length < 2 || !parts[1]) return '';
+      try {
+        var b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        while (b64.length % 4) b64 += '=';
+        var bin = atob(b64);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        var json = typeof TextDecoder === 'function' ? new TextDecoder().decode(bytes) : bin;
+        var obj = JSON.parse(json);
+        return (obj && typeof obj.name === 'string') ? obj.name.trim() : '';
+      } catch (_e) {
+        return '';
+      }
+    }
+
+    function fromCookiePairs(pairs, format, ua) {
+      var sk = pairs.sessionKey || pairs.sessionKeyV3 || '';
+      if (!sk) return null;
+      return {
+        format: format,
+        sessionKey: sk,
+        cfClearance: pairs.cf_clearance || '',
+        orgId: pairs.lastActiveOrg || '',
+        name: decodeJwtName(pairs.routingHint || ''),
+        userAgent: ua || ''
+      };
+    }
+
+    function parseCookieChunk(chunk) {
+      var pairs = {};
+      var clean = String(chunk || '').replace(/^cookie:\s*/i, '');
+      clean.split(';').forEach(function (part) {
+        var idx = part.indexOf('=');
+        if (idx <= 0) return;
+        var k = part.slice(0, idx).trim();
+        var v = part.slice(idx + 1).trim();
+        if (k && v) pairs[k] = v;
+      });
+      return pairs;
+    }
+
+    function parsePreview(raw) {
+      var s = String(raw || '').replace(/^\uFEFF/, '').trim();
+      if (s.charAt(0) === '"' && s.charAt(s.length - 1) === '"') {
+        try {
+          var u = JSON.parse(s);
+          if (typeof u === 'string') s = u.replace(/^\uFEFF/, '').trim();
+        } catch (_e) {}
+      }
+      if (!s) return null;
+
+      if (s.charAt(0) === '[' || s.charAt(0) === '{') {
+        try {
+          var parsed = JSON.parse(s);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            var dk = parsed.session_key || parsed.sessionKey || '';
+            if (typeof dk === 'string' && dk.trim()) {
+              return {
+                format: 'JSON Config',
+                sessionKey: dk.trim(),
+                cfClearance: String(parsed.cf_clearance || '').trim(),
+                orgId: String(parsed.org_id || parsed.lastActiveOrg || '').trim(),
+                name: String(parsed.name || '').trim(),
+                userAgent: String(parsed.user_agent || parsed.userAgent || '').trim()
+              };
+            }
+          }
+          var arr = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.cookies) ? parsed.cookies : null);
+          if (arr) {
+            var pairs = {};
+            for (var i = 0; i < arr.length; i++) {
+              var item = arr[i];
+              if (item && typeof item.name === 'string' && typeof item.value === 'string' && item.value.trim()) {
+                pairs[item.name.trim()] = item.value.trim();
+              }
+            }
+            var ua = (parsed && !Array.isArray(parsed)) ? String(parsed.user_agent || parsed.userAgent || '').trim() : '';
+            var res = fromCookiePairs(pairs, 'Cookie JSON Export', ua);
+            if (res) return res;
+          }
+        } catch (_e) {}
+      }
+
+      var uaMatch = s.match(/(?:-H|--header)\s+['"]user-agent\s*:\s*([^'"]+)['"]/i)
+        || s.match(/(?:-A|--user-agent)\s+['"]([^'"]+)['"]/i)
+        || s.match(/^[ \t]*user-agent\s*:\s*(.+)$/im);
+      var foundUa = uaMatch ? uaMatch[1].trim() : '';
+
+      var cookieChunks = [];
+      var rx1 = /(?:-H|--header)\s+['"]cookie\s*:\s*([^'"]+)['"]/gi;
+      var rx2 = /(?:-b|--cookie)\s+['"]([^'"]+)['"]/gi;
+      var m;
+      while ((m = rx1.exec(s)) !== null) cookieChunks.push(m[1]);
+      while ((m = rx2.exec(s)) !== null) cookieChunks.push(m[1]);
+      if (cookieChunks.length === 0) {
+        var rx3 = /^[ \t]*cookie\s*:\s*(.+)$/gim;
+        while ((m = rx3.exec(s)) !== null) cookieChunks.push(m[1]);
+      }
+      if (cookieChunks.length > 0) {
+        var resCurl = fromCookiePairs(parseCookieChunk(cookieChunks.join('; ')), /^\s*curl\b/i.test(s) ? 'cURL Export' : 'HTTP Headers', foundUa);
+        if (resCurl) return resCurl;
+      }
+
+      if (s.indexOf('\t') !== -1) {
+        var np = {};
+        s.split(/\r?\n/).forEach(function (line) {
+          var t = line.trim();
+          if (!t || t.charAt(0) === '#') return;
+          var cols = t.split('\t');
+          if (cols.length >= 7 && cols[5] && cols[6]) np[cols[5].trim()] = cols[6].trim();
+        });
+        var resNs = fromCookiePairs(np, 'Netscape cookies.txt', foundUa);
+        if (resNs) return resNs;
+      }
+
+      if (s.indexOf('=') !== -1 || s.indexOf(';') !== -1) {
+        var resCs = fromCookiePairs(parseCookieChunk(s), 'Cookie Header', '');
+        if (resCs) return resCs;
+      }
+
+      var rawMatch = s.match(/^(sk-ant-sid\S+)$/i);
+      if (rawMatch) {
+        return { format: 'Raw sessionKey', sessionKey: rawMatch[1], cfClearance: '', orgId: '', name: '', userAgent: '' };
+      }
+      return null;
+    }
+
+    function applyParsed(info, shouldAutoSubmit, fileLabel) {
+      if (!info) {
+        if (statusBox) {
+          statusBox.className = 'detect-box';
+          statusBox.textContent = '';
+        }
+        return;
+      }
+      if (nameInput && !nameInput.value.trim() && info.name) nameInput.value = info.name;
+      if (cfInput && !cfInput.value.trim() && info.cfClearance) cfInput.value = info.cfClearance;
+      if (uaInput && !uaInput.value.trim() && info.userAgent) uaInput.value = info.userAgent;
+
+      if (statusBox) {
+        var masked = info.sessionKey.slice(0, 14) + '…';
+        var parts = [(fileLabel ? fileLabel + ' · ' : '') + info.format, 'sessionKey ' + masked];
+        if (info.orgId) parts.push('Org ' + info.orgId.slice(0, 8));
+        if (info.name) parts.push('Label ' + info.name);
+        if (info.cfClearance) parts.push('cf_clearance');
+        if (info.userAgent) parts.push('User-Agent');
+        statusBox.textContent = (shouldAutoSubmit && autoSubmit && autoSubmit.checked ? 'Auto-configuring: ' : 'Detected: ') + parts.join(' · ');
+        statusBox.className = 'detect-box is-visible';
+      }
+
+      if (shouldAutoSubmit && autoSubmit && autoSubmit.checked && !submitting) {
+        submitting = true;
+        setTimeout(function () { form.submit(); }, 60);
+      }
+    }
+
+    function loadFile(file) {
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onload = function () {
+        var content = typeof reader.result === 'string' ? reader.result : '';
+        sessionInput.value = content;
+        applyParsed(parsePreview(content), true, file.name);
+      };
+      reader.readAsText(file);
+    }
+
+    if (fileInput) {
+      fileInput.addEventListener('change', function () {
+        if (fileInput.files && fileInput.files[0]) loadFile(fileInput.files[0]);
+      });
+    }
+
+    if (dropzone) {
+      ['dragenter', 'dragover'].forEach(function (ev) {
+        dropzone.addEventListener(ev, function (e) {
+          e.preventDefault();
+          dropzone.classList.add('is-dragover');
+        });
+      });
+      ['dragleave', 'drop'].forEach(function (ev) {
+        dropzone.addEventListener(ev, function (e) {
+          e.preventDefault();
+          dropzone.classList.remove('is-dragover');
+        });
+      });
+      dropzone.addEventListener('drop', function (e) {
+        var files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files[0]) {
+          if (fileInput) {
+            try { fileInput.files = files; } catch (_e) {}
+          }
+          loadFile(files[0]);
+        } else if (e.dataTransfer) {
+          var txt = e.dataTransfer.getData('text/plain');
+          if (txt) {
+            sessionInput.value = txt;
+            applyParsed(parsePreview(txt), true, '');
+          }
+        }
+      });
+    }
+
+    if (card) {
+      card.addEventListener('paste', function (e) {
+        var cd = e.clipboardData;
+        if (!cd) return;
+        if (cd.files && cd.files.length > 0) {
+          e.preventDefault();
+          if (fileInput) {
+            try { fileInput.files = cd.files; } catch (_e) {}
+          }
+          loadFile(cd.files[0]);
+          return;
+        }
+        var pastedText = cd.getData('text/plain');
+        if (pastedText && document.activeElement !== sessionInput) {
+          var parsed = parsePreview(pastedText);
+          if (parsed) {
+            e.preventDefault();
+            sessionInput.value = pastedText;
+            applyParsed(parsed, true, '');
+          }
+        }
+      });
+    }
+
+    sessionInput.addEventListener('paste', function () {
+      setTimeout(function () {
+        applyParsed(parsePreview(sessionInput.value), true, '');
+      }, 0);
+    });
+
+    sessionInput.addEventListener('input', function () {
+      applyParsed(parsePreview(sessionInput.value), false, '');
+    });
+  })();
+  </script>
 </body>
 </html>
