@@ -7,6 +7,7 @@ namespace Refatbd\LaravelClaudeMirror\Tests\Feature;
 use Illuminate\Support\Facades\File;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
 use Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken;
+use Refatbd\LaravelClaudeMirror\Services\SharedHostingSetup;
 use Refatbd\LaravelClaudeMirror\Services\Transport\TransportResponse;
 use Refatbd\LaravelClaudeMirror\Tests\TestCase;
 
@@ -92,6 +93,64 @@ class ArtisanCommandsTest extends TestCase
         $this->assertSame('org-cli-pro', $fresh->org_id);
         $this->assertSame('pro', $fresh->plan_type);
         $this->assertNull($fresh->last_error);
+    }
+
+    public function test_shared_hosting_setup_reuses_the_voice_key_and_keeps_it_out_of_templates(): void
+    {
+        $originalEnv = $this->app->environmentPath();
+        $originalStorage = $this->app->storagePath();
+        $directory = sys_get_temp_dir() . DIRECTORY_SEPARATOR . uniqid('claude-hosting-', true);
+        $storage = $directory . '/storage';
+        File::ensureDirectoryExists($directory);
+        File::put($directory . '/.env', "APP_NAME=Existing\nCLAUDE_MIRROR_VOICE_RELAY_KEY=\n");
+        $this->app->useEnvironmentPath($directory);
+        $this->app->useStoragePath($storage);
+        $relay = storage_path('app/claude-mirror/voice');
+        $native = storage_path('app/claude-mirror/voice-apache');
+        $caBundle = $directory . '/fixture-ca.pem';
+        File::put($caBundle, 'fixture path for generated configuration');
+
+        try {
+            $setup = $this->app->make(SharedHostingSetup::class);
+            $this->assertSame($relay, $setup->configure(true, 'https://claude.example.test', '18788'));
+            $firstKeyFile = File::get($relay . '/relay.env');
+            $env = File::get($directory . '/.env');
+            $key = trim(explode('=', $firstKeyFile, 2)[1]);
+            $this->assertSame('php_stream', config('claude-mirror.transport.driver'));
+            $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $key);
+            $this->assertStringContainsString("CLAUDE_MIRROR_VOICE_RELAY_KEY={$key}", $env);
+            $this->assertStringContainsString('APP_NAME=Existing', $env);
+            $this->assertStringContainsString('import routes.caddy https://claude.example.test', File::get($relay . '/Caddyfile'));
+            $this->assertStringContainsString('ws://127.0.0.1:18788/api/ws/voice/webrtc/', File::get($relay . '/apache-voice.conf'));
+            foreach (['Caddyfile', 'routes.caddy', 'apache-voice.conf'] as $file) {
+                $this->assertStringNotContainsString($key, File::get($relay . '/' . $file));
+            }
+
+            $setup->configure(true, 'https://claude.example.test', '18788');
+            $this->assertSame($firstKeyFile, File::get($relay . '/relay.env'));
+            $this->assertSame($env, File::get($directory . '/.env'));
+
+            $this->assertSame($native, $setup->configure(true, 'https://claude.example.test', '', 'apache', 'account:group', $caBundle));
+            $nativeConfig = File::get($native . '/apache-voice.conf');
+            $this->assertStringContainsString('RewriteMap claude_voice_auth "prg:', $nativeConfig);
+            $this->assertStringContainsString('account:group', $nativeConfig);
+            $this->assertStringContainsString('SSLProxyVerify require', $nativeConfig);
+            $this->assertStringContainsString('wss://claude.ai', $nativeConfig);
+            $this->assertStringNotContainsString($key, $nativeConfig);
+            $this->assertSame($key, json_decode(File::get($native . '/apache-voice.json'), true, flags: JSON_THROW_ON_ERROR)['key']);
+            $this->assertSame($env, File::get($directory . '/.env'));
+        } finally {
+            $this->app->useEnvironmentPath($originalEnv);
+            $this->app->useStoragePath($originalStorage);
+            File::delete(array_map(fn (string $file) => $relay . '/' . $file, ['Caddyfile', 'routes.caddy', 'relay.env', 'apache-voice.conf']));
+            File::delete(array_map(fn (string $file) => $native . '/' . $file, ['apache-voice.conf', 'apache-voice.json', 'apache-voice-map.php']));
+            File::delete([$directory . '/.env', $caBundle]);
+            foreach ([$relay, $native, dirname($relay), $storage . '/app', $storage, $directory] as $path) {
+                if (is_dir($path)) {
+                    rmdir($path);
+                }
+            }
+        }
     }
 
     public function test_install_removes_zero_byte_favicon_but_preserves_custom_favicon(): void

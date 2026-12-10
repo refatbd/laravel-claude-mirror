@@ -121,7 +121,7 @@ class DynamicConfigService
 
         if (array_key_exists('transport_driver', $input) || array_key_exists('transport.driver', $input)) {
             $driver = strtolower(trim((string) ($input['transport_driver'] ?? $input['transport.driver'])));
-            $next['transport.driver'] = in_array($driver, ['guzzle', 'sidecar'], true) ? $driver : 'guzzle';
+            $next['transport.driver'] = in_array($driver, ['guzzle', 'php_stream', 'sidecar'], true) ? $driver : 'guzzle';
         }
 
         if (array_key_exists('sidecar_url', $input) || array_key_exists('transport.sidecar_url', $input)) {

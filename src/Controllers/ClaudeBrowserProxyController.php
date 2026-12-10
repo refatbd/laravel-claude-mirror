@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Refatbd\LaravelClaudeMirror\ClaudeMirror;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
+use Refatbd\LaravelClaudeMirror\Controllers\Concerns\ForwardsClaudeRequestBody;
 use Refatbd\LaravelClaudeMirror\Controllers\Concerns\ResolvesClaudeProxyContext;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeBrowserPatchManager;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeClient;
@@ -24,6 +25,7 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class ClaudeBrowserProxyController extends Controller
 {
+    use ForwardsClaudeRequestBody;
     use ResolvesClaudeProxyContext;
 
     public function __construct(
@@ -229,7 +231,7 @@ class ClaudeBrowserProxyController extends Controller
 
         $url = $this->resolveUpstreamTargetUrl($upstreamOrigin, $targetPath, $request, $ctx);
         $headers = $this->buildUpstreamHeaders($request, $ctx, $upstreamOrigin, $targetPath, null, !$isArtifactOrigin);
-        $body = in_array($request->method(), ['GET', 'HEAD'], true) ? null : (string) $request->getContent();
+        $body = $this->resolveRequestBodyAndHeaders($request, $headers);
 
         try {
             $upstream = $this->transport->send($request->method(), $url, [

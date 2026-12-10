@@ -2,6 +2,25 @@
 
 All notable changes to `refatbd/laravel-claude-mirror` will be documented in this file.
 
+## [2.1.0] - 2026-12-10
+
+### Added
+
+- Added a shared-hosting installer profile with a PHP HTTP/1.1 transport, Apache `.htaccess` setup, and optional configuration for dictation and Live Voice.
+- Added native Apache WebSocket routes and a PHP authorization helper for cPanel hosting. The installer generates the private key and virtual-host include. The native setup uses no Caddy or Python.
+- Added an optional Caddy WebSocket configuration for installations that already use Caddy.
+
+### Fixed
+
+- Removed browser navigation headers from server-side session verification. Fresh `calude.txt` imports were verified through the CLI and Apache admin upload.
+- Preserved multipart uploads after PHP parses the original body and retained the content encoding of compressed chat requests.
+- Released account slots when the browser disconnects or an upstream response fails, and kept explicit Laravel routes ahead of the proxy catch-all.
+- Recognized Cloudflare challenge responses that identify themselves through headers.
+
+### Verified
+
+- Tested chat and history, PDF upload, virtual-microphone dictation, and WebRTC audio in both directions locally. The Apache voice test used the native setup.
+
 ## [2.0.0] - 2026-12-05
 
 ### Added

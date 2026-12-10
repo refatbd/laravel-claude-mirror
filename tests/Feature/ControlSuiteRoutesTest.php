@@ -62,6 +62,8 @@ class ControlSuiteRoutesTest extends TestCase
 
     public function test_admin_reset_counters_reset_runtime_test_redis_diagnostics_and_cors_rate_limit(): void
     {
+        $this->freezeTime();
+
         $token = ClaudeMirrorToken::create([
             'session_key' => 'sk-ant-sid01-suite-test',
             'org_id' => 'org-suite-1',

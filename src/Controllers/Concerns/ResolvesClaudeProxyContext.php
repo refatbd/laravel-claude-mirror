@@ -6,6 +6,7 @@ namespace Refatbd\LaravelClaudeMirror\Controllers\Concerns;
 
 use Illuminate\Http\Request;
 use Refatbd\LaravelClaudeMirror\ClaudeMirror;
+use Refatbd\LaravelClaudeMirror\Http\Middleware\PreserveClaudeProxyRequest;
 use Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeClient;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeTokenPoolManager;
@@ -103,6 +104,17 @@ trait ResolvesClaudeProxyContext
         }
 
         $token = $this->pool->acquire($preferredId, $orgId);
+        $release = null;
+        if ($token !== null) {
+            $released = false;
+            $release = function (bool $success, ?int $statusCode, ?string $errorMessage) use ($token, &$released): void {
+                if (!$released) {
+                    $this->pool->release($token, $success, $statusCode, $errorMessage);
+                    $released = true;
+                }
+            };
+            $request->attributes->set(PreserveClaudeProxyRequest::RELEASE_SLOT, $release);
+        }
 
         if (!$token && !$allowMissingToken) {
             return [
@@ -133,7 +145,7 @@ trait ResolvesClaudeProxyContext
             'base_path' => '',
             'session_user' => null,
             'session_account' => null,
-            'release' => null,
+            'release' => $release,
             'managed_externally' => false,
             'meta' => [],
         ];

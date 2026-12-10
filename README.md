@@ -143,7 +143,7 @@ CLAUDE_MIRROR_API_KEY=sk-claude-mirror-your-secret-key
 CLAUDE_MIRROR_ADMIN_KEY=your-strong-admin-key
 CLAUDE_MIRROR_ALLOWED_HOSTS=claude.example.com
 
-# Transport & Proxy (guzzle uses native HTTP/2 curl_multi streaming)
+# Transport (guzzle uses libcurl, php_stream uses the PHP HTTP/1.1 stream wrapper)
 CLAUDE_MIRROR_TRANSPORT=guzzle
 CLAUDE_MIRROR_SIDECAR_URL=http://127.0.0.1:8789
 CLAUDE_MIRROR_HTTP_PROXY=
@@ -186,6 +186,69 @@ CLAUDE_MIRROR_REDIS_DB=0
 ---
 
 ## Universal Production Deployment & Artisan CLI
+
+### cPanel Apache setup with PHP, without Caddy or Python
+
+Point the cPanel document root at Laravel's `public` directory and set
+`APP_URL` to the site's public HTTPS origin. Run the installer in your Laravel
+app. It selects the `php_stream` HTTP
+transport, applies migrations, and configures Authorization forwarding and SSE
+in `public/.htaccess`. It generates an admin key if the app has none. PHP needs
+OpenSSL, `allow_url_fopen`, and outbound HTTPS to Claude.ai.
+
+```bash
+php artisan claude-mirror:install --shared-hosting --voice --voice-relay=apache --server=apache
+```
+
+**Apache without a separate relay service.** The installer saves the PHP
+authorization helper, its private settings, and an `apache-voice.conf` include
+in `storage/app/claude-mirror/voice-apache/`. Apache launches the PHP CLI helper
+through `RewriteMap prg`. The helper authorizes the two voice endpoints through
+Laravel, and Apache upgrades and tunnels their WebSockets to Claude.ai using
+verified TLS. Chat, dictation and live voice run without Caddy or Python.
+
+The cPanel provider must place the generated include inside the site's public
+HTTPS Apache virtual host, before broader proxy rules, and reload Apache. This
+requires `mod_rewrite`, `mod_headers`, `mod_ssl`, `mod_proxy`,
+`mod_proxy_http` and `mod_proxy_wstunnel`. Normal `.htaccess` access is enough
+for chat and attachments. `RewriteMap prg` requires virtual-host access. On
+Linux, the authorizer runs as the unprivileged cPanel account. Use
+`--apache-account=user:group` if the account and group names differ, and
+`--apache-ca-file` if the installer cannot locate the system CA bundle. Have
+the provider reload Apache after updating the include or its private settings.
+Keep those settings outside the document root.
+
+Open `/claude-mirror/admin`, choose `calude.txt`, and select **Verify & Save
+Session**. Confirm an active account, then open `/new` to check chat,
+attachment upload, dictation, and Live Voice. Local Apache testing verified a
+fresh import, chat and PDF upload, dictation from a virtual microphone, and
+WebRTC audio in both directions.
+
+**Caddy relay for other hosts.** Use `--voice-relay=caddy` with `--voice`
+if the hosting provider already uses Caddy for the WebSocket relay. Omit
+`--voice` for chat and attachments on a PHP-only plan. With the Caddy mode,
+the installer generates the relay key and creates a Caddyfile,
+relay environment file and virtual-host include in
+`storage/app/claude-mirror/voice/`. Files containing the relay key stay outside
+the document root. The default relay binds to `127.0.0.1:8788` and authorizes
+through the HTTPS origin in `APP_URL`. Use `--voice-port` if the port is in use.
+
+The hosting provider must run the relay and include the generated
+`apache-voice.conf` inside the public HTTPS virtual host, ahead of any catch-all
+proxy. On Apache this needs WebSocket proxy support. On LiteSpeed the
+`ProxyPass` rules also belong in the virtual host configuration. Only the two
+Claude voice endpoint prefixes go to the relay. Regular HTTP requests continue
+to use Laravel. The provider can run the relay under its existing service supervisor.
+
+```bash
+caddy run --config storage/app/claude-mirror/voice/Caddyfile \
+  --envfile storage/app/claude-mirror/voice/relay.env --adapter caddyfile
+```
+
+For a site already served by Caddy, the local integration also works as a
+[site-block import](deployment/claude-voice.caddy). Keep the Laravel authorization
+endpoint under the same access middleware as the mirror and set
+`persist_config off` in Caddy when its environment contains the relay key.
 
 ```bash
 # Write .htaccess rules (Authorization header forwarding + unbuffered SSE) for Webuzo/Apache/LiteSpeed

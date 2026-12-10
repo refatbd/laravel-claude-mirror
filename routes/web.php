@@ -14,10 +14,12 @@ use Refatbd\LaravelClaudeMirror\Controllers\ApiDocsController;
 use Refatbd\LaravelClaudeMirror\Controllers\ApiGatewayController;
 use Refatbd\LaravelClaudeMirror\Controllers\ClaudeApiProxyController;
 use Refatbd\LaravelClaudeMirror\Controllers\ClaudeBrowserProxyController;
+use Refatbd\LaravelClaudeMirror\Controllers\ClaudeVoiceRelayController;
 use Refatbd\LaravelClaudeMirror\Controllers\HelpController;
 use Refatbd\LaravelClaudeMirror\Controllers\PlaygroundController;
 use Refatbd\LaravelClaudeMirror\Http\Middleware\AuthorizeAdmin;
 use Refatbd\LaravelClaudeMirror\Http\Middleware\PrepareClaudeMirrorRuntime;
+use Refatbd\LaravelClaudeMirror\Http\Middleware\PreserveClaudeProxyRequest;
 use Refatbd\LaravelClaudeMirror\Http\Middleware\ProtectControlEndpoints;
 use Refatbd\LaravelClaudeMirror\Http\Middleware\ValidateApiKey;
 
@@ -203,7 +205,7 @@ $registerRoutes = static function () use (
     }
 
     if (config('claude-mirror.features.api_proxy', true)) {
-        $apiMiddleware = (array) config('claude-mirror.routes.api_middleware', []);
+        $apiMiddleware = [...(array) config('claude-mirror.routes.api_middleware', []), PreserveClaudeProxyRequest::class];
 
         Route::middleware($apiMiddleware)->withoutMiddleware($csrfMiddleware)->group(function () use ($apiPrefix, $edgeApiPrefix): void {
             Route::any('/' . $edgeApiPrefix . '/{path?}', [ClaudeApiProxyController::class, 'proxyEdgeApi'])
@@ -218,7 +220,10 @@ $registerRoutes = static function () use (
     }
 
     if (config('claude-mirror.features.web_proxy', true)) {
-        $webMiddleware = (array) config('claude-mirror.routes.web_middleware', []);
+        $webMiddleware = [...(array) config('claude-mirror.routes.web_middleware', []), PreserveClaudeProxyRequest::class];
+
+        Route::get('/__claude_voice_authorize', [ClaudeVoiceRelayController::class, 'authorize'])
+            ->middleware($webMiddleware);
 
         // Subpath Artifact origins
         Route::middleware($webMiddleware)->withoutMiddleware($statelessSkip)->group(function () use ($ucPrefix, $framePrefix): void {
@@ -235,6 +240,7 @@ $registerRoutes = static function () use (
             }
             Route::any('/' . $staticPrefix . '/{path?}', [ClaudeBrowserProxyController::class, 'proxy'])
                 ->where('path', '.*')
+                ->middleware([PreserveClaudeProxyRequest::class])
                 ->withoutMiddleware($statelessSkip);
         }
 
@@ -242,7 +248,8 @@ $registerRoutes = static function () use (
         Route::middleware($webMiddleware)->withoutMiddleware($csrfMiddleware)->group(function () use ($browserPrefix): void {
             $pattern = $browserPrefix !== '' ? '/' . $browserPrefix . '/{path?}' : '/{path?}';
             Route::any($pattern, [ClaudeBrowserProxyController::class, 'proxy'])
-                ->where('path', '.*');
+                ->where('path', '.*')
+                ->fallback();
         });
     }
 };

@@ -6,30 +6,79 @@ namespace Refatbd\LaravelClaudeMirror\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Str;
+use Refatbd\LaravelClaudeMirror\Services\SharedHostingSetup;
 
 class InstallCommand extends Command
 {
     protected $signature = 'claude-mirror:install
         {--force : Overwrite existing published config}
-        {--server= : Optional web server target (apache, webuzo, nginx, litespeed, caddy, octane)}';
+        {--server= : Optional web server target (apache, webuzo, nginx, litespeed, caddy, octane)}
+        {--shared-hosting : Configure PHP streams and shared hosting server rules}
+        {--voice : Generate private configuration for the hosting WebSocket routes}
+        {--voice-relay=caddy : WebSocket relay mode (apache or caddy)}
+        {--voice-port=8788 : Loopback listener port for the generated relay}
+        {--voice-origin= : Public Laravel origin for relay authorization (defaults to APP_URL)}
+        {--apache-account= : Unprivileged user:group for the Apache authorizer (cPanel account by default)}
+        {--apache-ca-file= : Trusted CA bundle for Apache upstream TLS}';
 
     protected $description = 'Publish Laravel Claude Mirror configuration, ensure gateway API key, and run migrations';
 
-    public function handle(): int
+    public function handle(SharedHostingSetup $sharedHosting): int
     {
+        $server = strtolower(trim((string) ($this->option('server') ?? '')));
+        if ($this->option('voice') && !$this->option('shared-hosting')) {
+            $this->error('Use --voice together with --shared-hosting.');
+
+            return self::FAILURE;
+        }
+
+        if ($this->option('voice') && $this->option('voice-relay') === 'apache'
+            && !in_array($server, ['', 'apache', 'webuzo'], true)) {
+            $this->error('The native voice setup requires an Apache virtual host.');
+
+            return self::FAILURE;
+        }
+
         $this->call('vendor:publish', [
             '--tag' => 'claude-mirror-config',
             '--force' => (bool) $this->option('force'),
         ]);
 
         if (\Refatbd\LaravelClaudeMirror\ClaudeMirror::$runsMigrations) {
-            $this->call('migrate');
+            if ($this->call('migrate', ['--force' => (bool) $this->option('shared-hosting')]) !== self::SUCCESS) {
+                return self::FAILURE;
+            }
         }
 
         $this->ensureApiKey();
         $this->removeEmptyStarterFavicon();
 
-        $server = strtolower(trim((string) ($this->option('server') ?? '')));
+        if ($this->option('shared-hosting')) {
+            try {
+                $voiceDirectory = $sharedHosting->configure(
+                    (bool) $this->option('voice'),
+                    (string) ($this->option('voice-origin') ?: config('app.url')),
+                    (string) $this->option('voice-port'),
+                    (string) $this->option('voice-relay'),
+                    (string) $this->option('apache-account'),
+                    (string) $this->option('apache-ca-file'),
+                );
+            } catch (\Throwable $exception) {
+                $this->error('Shared hosting setup failed: ' . ($exception instanceof \InvalidArgumentException
+                    ? $exception->getMessage() : 'check PHP HTTPS streams, migrations, and write permissions.'));
+
+                return self::FAILURE;
+            }
+            if ($this->laravel->configurationIsCached()) {
+                $this->call('config:clear');
+            }
+            $server = $server !== '' ? $server : 'apache';
+            $this->info('Shared hosting transport: php_stream.');
+            if ($voiceDirectory !== null) {
+                $this->info("Voice relay and vhost rules generated under {$voiceDirectory}.");
+            }
+        }
+
         if ($server !== '') {
             $args = ['target' => $server];
             if (in_array($server, ['apache', 'webuzo', 'litespeed', 'openlitespeed'], true)) {
@@ -37,7 +86,9 @@ class InstallCommand extends Command
             } else {
                 $args['--vhost'] = true;
             }
-            $this->call('claude-mirror:server', $args);
+            if ($this->call('claude-mirror:server', $args) !== self::SUCCESS) {
+                return self::FAILURE;
+            }
         }
 
         $this->info('Laravel Claude Mirror installed cleanly.');
@@ -46,7 +97,7 @@ class InstallCommand extends Command
 
     protected function ensureApiKey(): void
     {
-        $envPath = function_exists('base_path') ? base_path('.env') : '';
+        $envPath = $this->laravel->environmentFilePath();
         if ($envPath === '' || !is_file($envPath)) {
             return;
         }

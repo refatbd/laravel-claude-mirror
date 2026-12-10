@@ -7,11 +7,13 @@ namespace Refatbd\LaravelClaudeMirror\Services\Transport;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
 
 /**
- * Dynamically dispatches to the active transport driver (`guzzle` or `sidecar`)
+ * Dynamically dispatches to the active transport driver
  * per call so runtime DB overrides work inside persistent Octane/route-cached workers.
  */
 class TransportManager implements ClaudeTransportInterface
 {
+    protected ?GuzzleTransport $phpStream = null;
+
     public function __construct(
         protected GuzzleTransport $guzzle,
         protected SidecarTransport $sidecar
@@ -20,7 +22,11 @@ class TransportManager implements ClaudeTransportInterface
     public function driver(): ClaudeTransportInterface
     {
         $name = strtolower(trim((string) config('claude-mirror.transport.driver', 'guzzle')));
-        return $name === 'sidecar' ? $this->sidecar : $this->guzzle;
+        return match ($name) {
+            'php_stream' => $this->phpStream ??= new GuzzleTransport(usePhpStreams: true),
+            'sidecar' => $this->sidecar,
+            default => $this->guzzle,
+        };
     }
 
     public function send(string $method, string $url, array $options = []): TransportResponse

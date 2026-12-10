@@ -6,6 +6,8 @@ namespace Refatbd\LaravelClaudeMirror\Services\Transport;
 
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Handler\StreamHandler;
+use GuzzleHttp\HandlerStack;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
 use Refatbd\LaravelClaudeMirror\Exceptions\UpstreamRequestException;
 
@@ -14,7 +16,8 @@ class GuzzleTransport implements ClaudeTransportInterface
     protected ?Client $defaultClient = null;
 
     public function __construct(
-        protected ?Client $client = null
+        protected ?Client $client = null,
+        protected bool $usePhpStreams = false
     ) {}
 
     public function clientInstance(): Client
@@ -22,6 +25,7 @@ class GuzzleTransport implements ClaudeTransportInterface
         return $this->client ?? ($this->defaultClient ??= new Client([
             'http_errors' => false,
             'allow_redirects' => false,
+            'handler' => $this->usePhpStreams ? HandlerStack::create(new StreamHandler()) : null,
         ]));
     }
 
@@ -29,6 +33,7 @@ class GuzzleTransport implements ClaudeTransportInterface
     {
         $isStreaming = (bool) ($options['stream'] ?? false);
         if ($isStreaming
+            && !$this->usePhpStreams
             && $this->client === null
             && ($options['use_curl_stream'] ?? true) === true
             && function_exists('curl_multi_init')
@@ -62,7 +67,9 @@ class GuzzleTransport implements ClaudeTransportInterface
             $guzzleOptions['proxy'] = trim($proxy);
         }
 
-        if (!$isStreaming && str_starts_with(strtolower($url), 'https://') && (defined('CURL_HTTP_VERSION_2_0') || defined('CURL_HTTP_VERSION_2TLS'))) {
+        if ($this->usePhpStreams) {
+            $guzzleOptions['version'] = '1.1';
+        } elseif (!$isStreaming && str_starts_with(strtolower($url), 'https://') && (defined('CURL_HTTP_VERSION_2_0') || defined('CURL_HTTP_VERSION_2TLS'))) {
             $guzzleOptions['version'] = $options['version'] ?? '2.0';
         } elseif (!empty($options['version'])) {
             $guzzleOptions['version'] = (string) $options['version'];

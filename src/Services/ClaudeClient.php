@@ -45,22 +45,19 @@ class ClaudeClient
         $response = $this->transport->send('GET', $upstream . '/api/organizations', [
             'headers' => [
                 'Accept' => 'application/json',
-                'Accept-Language' => 'en-US,en;q=0.9',
                 'Cookie' => implode('; ', $cookies),
-                'Origin' => $upstream,
-                'Referer' => $upstream . '/new',
                 'User-Agent' => $userAgent ?: (string) config('claude-mirror.http.user_agent'),
             ],
             'proxy' => $proxyUrl,
         ]);
 
-        if ($response->statusCode() < 400 && $response->statusCode() !== 302) {
-            $this->captureEdgeCookiesForSessionKey($sessionKey, $response->headers());
+        $status = $response->statusCode();
+        $cloudflareMitigation = $response->headerLine('cf-mitigated');
+        if ($status >= 400 || $status === 302 || strtolower(trim($cloudflareMitigation)) === 'challenge') {
+            throw UpstreamRequestException::fromStatus($status, $response->body(), $cloudflareMitigation);
         }
 
-        if ($response->statusCode() >= 400 || $response->statusCode() === 302) {
-            throw UpstreamRequestException::fromStatus($response->statusCode(), $response->body());
-        }
+        $this->captureEdgeCookiesForSessionKey($sessionKey, $response->headers());
 
         $decoded = json_decode($response->body(), true);
         if (!is_array($decoded) || $decoded === []) {

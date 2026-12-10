@@ -86,10 +86,38 @@ class TransportLayerTest extends TestCase
         $this->assertInstanceOf(ClaudeTransportInterface::class, $manager);
 
         config()->set('claude-mirror.transport.driver', 'guzzle');
-        $this->assertInstanceOf(GuzzleTransport::class, $manager->driver());
+        $default = $manager->driver();
+        $this->assertInstanceOf(GuzzleTransport::class, $default);
+
+        config()->set('claude-mirror.transport.driver', 'php_stream');
+        $stream = $manager->driver();
+        $this->assertInstanceOf(GuzzleTransport::class, $stream);
+        $this->assertNotSame($default, $stream);
+        $this->assertSame($stream, $manager->driver());
 
         config()->set('claude-mirror.transport.driver', 'sidecar');
         $this->assertInstanceOf(SidecarTransport::class, $manager->driver());
+    }
+
+    public function test_php_stream_driver_sends_completion_over_http_1_1(): void
+    {
+        $history = [];
+        $stack = HandlerStack::create(new MockHandler([
+            new Psr7Response(200, ['Content-Type' => 'text/event-stream'], "data: ok\n\n"),
+        ]));
+        $stack->push(Middleware::history($history));
+        $transport = new GuzzleTransport(new Client(['handler' => $stack]), usePhpStreams: true);
+
+        $response = $transport->send('POST', 'https://claude.ai/api/organizations/test/completion', [
+            'stream' => true,
+            'body' => '{"prompt":"test"}',
+        ]);
+
+        $this->assertSame('1.1', $history[0]['request']->getProtocolVersion());
+        $this->assertTrue($history[0]['options']['stream']);
+        $this->assertFalse($history[0]['options']['allow_redirects']);
+        $this->assertSame('{"prompt":"test"}', (string) $history[0]['request']->getBody());
+        $this->assertSame("data: ok\n\n", $response->body());
     }
 
     public function test_guzzle_transport_reuses_persistent_default_client_for_keep_alive(): void

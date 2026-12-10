@@ -27,6 +27,10 @@ return [
 
     'usercontent_upstream' => env('CLAUDE_MIRROR_USERCONTENT_UPSTREAM', 'https://www.claudeusercontent.com'),
 
+    'voice' => [
+        'relay_key' => env('CLAUDE_MIRROR_VOICE_RELAY_KEY', ''),
+    ],
+
     'artifacts' => [
         'mode' => env('CLAUDE_MIRROR_ARTIFACTS_MODE', 'subpath'), // subpath | subdomain
         'usercontent_domain' => env('CLAUDE_MIRROR_USERCONTENT_DOMAIN', ''),
@@ -36,7 +40,7 @@ return [
     ],
 
     'transport' => [
-        'driver' => env('CLAUDE_MIRROR_TRANSPORT', 'guzzle'), // guzzle | sidecar
+        'driver' => env('CLAUDE_MIRROR_TRANSPORT', 'guzzle'), // guzzle | php_stream | sidecar
         'sidecar_url' => env('CLAUDE_MIRROR_SIDECAR_URL', 'http://127.0.0.1:8789'),
         'impersonate' => env('CLAUDE_MIRROR_IMPERSONATE', 'chrome'),
     ],

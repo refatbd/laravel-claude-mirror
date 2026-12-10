@@ -299,6 +299,7 @@ if (!empty($hasAdminAuth)) {
             <label for="set_transport_driver">HTTP/TLS Transport Driver</label>
             <select id="set_transport_driver" name="transport_driver">
               <option value="guzzle" <?= $transportDriver === 'guzzle' ? 'selected' : '' ?>>guzzle (Direct PHP / Proxy)</option>
+              <option value="php_stream" <?= $transportDriver === 'php_stream' ? 'selected' : '' ?>>php_stream (PHP HTTP/1.1)</option>
               <option value="sidecar" <?= $transportDriver === 'sidecar' ? 'selected' : '' ?>>sidecar (Python curl_cffi Chrome TLS Relay)</option>
             </select>
 

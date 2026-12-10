@@ -215,7 +215,7 @@ class PrepareClaudeMirrorRuntime
         $max = max(1, (int) config('claude-mirror.rate_limit.max_attempts', 180));
         $decay = max(1, (int) config('claude-mirror.rate_limit.decay_seconds', 60));
 
-        $now = time();
+        $now = now()->getTimestamp();
         $windowId = intdiv($now, $decay);
         $resetAt = ($windowId + 1) * $decay;
         $retryAfter = max(1, $resetAt - $now);

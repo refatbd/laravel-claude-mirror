@@ -119,14 +119,17 @@ class ServerSetupCommand extends Command
             self::BLOCK_START,
             '<IfModule mod_rewrite.c>',
             '    RewriteEngine On',
+            '    RewriteCond %{HTTP:Authorization} .',
             '    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]',
+            '    RewriteCond %{HTTP:Authorization} .',
             '    RewriteRule .* - [E=REDIRECT_HTTP_AUTHORIZATION:%{HTTP:Authorization}]',
             '</IfModule>',
-            '<IfModule mod_env.c>',
-            '    SetEnv no-gzip 1',
+            '<IfModule mod_setenvif.c>',
+            '    SetEnvIfNoCase Request_URI "^/?(api|edge-api|v1|claude-mirror/api)/" no-gzip=1 no-brotli=1 claude_sse=1',
             '</IfModule>',
             '<IfModule mod_headers.c>',
-            '    Header set X-Accel-Buffering "no" env=claude_sse',
+            '    Header always set X-Accel-Buffering "no" env=claude_sse',
+            '    Header always set X-LiteSpeed-Cache-Control "no-cache" env=claude_sse',
             '</IfModule>',
             self::BLOCK_END,
         ]);
@@ -134,11 +137,8 @@ class ServerSetupCommand extends Command
         $existing = File::exists($path) ? (string) File::get($path) : '';
         $pattern = '/' . preg_quote(self::BLOCK_START, '/') . '.*?' . preg_quote(self::BLOCK_END, '/') . '/s';
 
-        if ($existing !== '' && preg_match($pattern, $existing) === 1) {
-            $updated = preg_replace($pattern, $block, $existing) ?? ($existing . "\n" . $block . "\n");
-        } else {
-            $updated = $existing !== '' ? rtrim($existing) . "\n\n" . $block . "\n" : $block . "\n";
-        }
+        $existing = preg_replace($pattern, '', $existing) ?? $existing;
+        $updated = $block . "\n\n" . ltrim($existing, "\r\n");
 
         File::put($path, $updated);
         $this->info("Updated .htaccess cleanly at: {$path}");

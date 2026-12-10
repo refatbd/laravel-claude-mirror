@@ -169,6 +169,55 @@ class ClaudeApiProxyTest extends TestCase
         $this->assertStringContainsString('spec.pdf', (string) ($captured[0]['body'] ?? ''));
     }
 
+    public function test_forwards_compressed_completion_with_its_content_encoding(): void
+    {
+        ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-compressed-fixture',
+            'org_id' => 'org-up',
+            'status' => 'active',
+        ]);
+        $captured = [];
+        $this->app->instance(ClaudeTransportInterface::class, new class($captured) implements ClaudeTransportInterface {
+            public function __construct(private array &$captured) {}
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->captured = $options;
+
+                return new TransportResponse(200, ['Content-Type' => ['application/json']], '{}');
+            }
+        });
+
+        $compressed = gzencode('{"prompt":"Test"}');
+        $this->call('POST', '/api/organizations/org-up/chat_conversations/qa/completion', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_CONTENT_ENCODING' => 'gzip',
+        ], $compressed)->assertOk();
+
+        $this->assertSame($compressed, $captured['body']);
+        $this->assertSame('gzip', $captured['headers']['Content-Encoding']);
+    }
+
+    public function test_releases_the_account_slot_when_an_upstream_body_cannot_be_read(): void
+    {
+        $token = ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-broken-body-fixture',
+            'org_id' => 'org-up',
+            'status' => 'active',
+        ]);
+        $this->app->instance(ClaudeTransportInterface::class, new class implements ClaudeTransportInterface {
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                return new TransportResponse(200, ['Content-Type' => ['application/json']], streamDriver: static function (): never {
+                    throw new \RuntimeException('Upstream body closed unexpectedly.');
+                });
+            }
+        });
+
+        $this->get('/api/organizations/org-up/chat_conversations')->assertServerError();
+        $this->assertSame(0, $token->fresh()->active_requests);
+    }
+
     public function test_does_not_treat_reserved_organizations_subpath_like_discoverable_as_org_id(): void
     {
         ClaudeMirrorToken::create([

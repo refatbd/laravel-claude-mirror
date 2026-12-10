@@ -1,0 +1,34 @@
+@claudeVoice {
+    method GET
+    header Upgrade websocket
+    path_regexp claudeVoice ^/api/ws/(speech_to_text/voice_stream|voice/webrtc/organizations/[a-fA-F0-9-]{36}/chat_conversations/[a-fA-F0-9-]{36})$
+}
+handle @claudeVoice {
+    reverse_proxy {args[0]} {
+        rewrite /__claude_voice_authorize
+        header_up Host {upstream_hostport}
+        header_up -X-Forwarded-Host
+        header_up -X-Forwarded-Proto
+        header_up X-Claude-Voice-Key {$CLAUDE_MIRROR_VOICE_RELAY_KEY}
+        header_up X-Claude-Voice-Path {http.request.orig_uri.path}
+        header_up -Upgrade
+        header_up -Connection
+        @authorized status 204
+        handle_response @authorized {
+            vars claude_voice_cookie {rp.header.X-Claude-Voice-Cookie}
+            reverse_proxy https://claude.ai {
+                header_up Host claude.ai
+                header_up Origin https://claude.ai
+                header_up Cookie {http.vars.claude_voice_cookie}
+                header_up -Authorization
+                header_up -Proxy-Authorization
+                header_up -X-Claude-Voice-Key
+                header_up -X-Claude-Voice-Path
+                header_up -X-Claude-Voice-Cookie
+                header_down -Set-Cookie
+                header_down -X-Claude-Voice-Cookie
+            }
+        }
+        header_down -X-Claude-Voice-Cookie
+    }
+}

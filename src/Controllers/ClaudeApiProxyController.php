@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Refatbd\LaravelClaudeMirror\Controllers;
 
-use GuzzleHttp\Psr7\MultipartStream;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Refatbd\LaravelClaudeMirror\ClaudeMirror;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
+use Refatbd\LaravelClaudeMirror\Controllers\Concerns\ForwardsClaudeRequestBody;
 use Refatbd\LaravelClaudeMirror\Controllers\Concerns\ResolvesClaudeProxyContext;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeBrowserPatchManager;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeClient;
@@ -17,7 +17,6 @@ use Refatbd\LaravelClaudeMirror\Services\ClaudeTokenPoolManager;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeUrlRewriter;
 use Refatbd\LaravelClaudeMirror\Services\FailureTracker;
 use Refatbd\LaravelClaudeMirror\Services\SecurityService;
-use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -26,6 +25,7 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class ClaudeApiProxyController extends Controller
 {
+    use ForwardsClaudeRequestBody;
     use ResolvesClaudeProxyContext;
 
     public function __construct(
@@ -69,6 +69,12 @@ class ClaudeApiProxyController extends Controller
 
         if (!$this->security->isAllowedHost($request->getHost())) {
             return response()->json(['error' => 'Untrusted host header'], 421);
+        }
+
+        if (str_starts_with($upstreamPath, '/api/ws/') && strcasecmp((string) $request->header('Upgrade'), 'websocket') === 0) {
+            return response()->json(['error' => 'Configure the web server WebSocket relay for this endpoint.'], 426, [
+                'Cache-Control' => 'no-store',
+            ]);
         }
 
         if ($this->isNoopTelemetryPath($upstreamPath)) {
@@ -270,6 +276,7 @@ class ClaudeApiProxyController extends Controller
         $response = response()->stream(function () use ($upstream, $observer, $request, $upstreamPath, $ctx): void {
             $hadError = false;
             $errMsg = null;
+            $previousIgnoreUserAbort = ignore_user_abort(true);
 
             try {
                 $upstream->readStreamChunks(function (string $chunk) use ($observer, $request, $upstreamPath, $ctx): void {
@@ -284,14 +291,22 @@ class ClaudeApiProxyController extends Controller
                         @ob_flush();
                     }
                     flush();
+                    if (connection_aborted()) {
+                        throw new \RuntimeException('The browser disconnected from the Claude response.');
+                    }
                 });
             } catch (\Throwable $e) {
                 $hadError = true;
                 $errMsg = $this->rewriter->scrubSecrets($e->getMessage());
             } finally {
-                $result = $observer->finish($hadError, $errMsg);
-                $this->notifyStreamObserver($result['event'], $result['telemetry'], $request, $upstreamPath, $ctx);
-                $this->releaseClaudeProxyContext($ctx, $result['event'] === 'completed', $result['event'] === 'completed' ? 200 : 502, $errMsg);
+                try {
+                    $result = $observer->finish($hadError, $errMsg);
+                    $completed = $result['event'] === 'completed';
+                    $this->releaseClaudeProxyContext($ctx, $completed, $completed ? 200 : 502, $errMsg);
+                    $this->notifyStreamObserver($result['event'], $result['telemetry'], $request, $upstreamPath, $ctx);
+                } finally {
+                    ignore_user_abort((bool) $previousIgnoreUserAbort);
+                }
             }
         }, 200, [
             'Content-Type' => 'text/event-stream; charset=utf-8',
@@ -321,93 +336,6 @@ class ClaudeApiProxyController extends Controller
         return str_starts_with($clean, '/api/bootstrap')
             || str_starts_with($clean, '/edge-api/bootstrap')
             || str_starts_with($clean, '/api/account');
-    }
-
-    /**
-     * @param array<string, string> $headers
-     */
-    protected function resolveRequestBodyAndHeaders(Request $request, array &$headers): ?string
-    {
-        if (in_array($request->method(), ['GET', 'HEAD'], true)) {
-            return null;
-        }
-
-        $raw = (string) $request->getContent();
-        if ($raw !== '') {
-            return $raw;
-        }
-
-        $files = $request->allFiles();
-        $fields = $request->request->all();
-        $isMultipartHeader = stripos((string) $request->headers->get('Content-Type', ''), 'multipart/form-data') !== false;
-
-        if ($files === [] && (!$isMultipartHeader || $fields === [])) {
-            return $raw;
-        }
-
-        $elements = [];
-        $appendField = static function (string $name, mixed $value) use (&$appendField, &$elements): void {
-            if (is_array($value)) {
-                foreach ($value as $k => $sub) {
-                    $appendField($name . '[' . $k . ']', $sub);
-                }
-                return;
-            }
-            if ($value instanceof UploadedFile) {
-                return;
-            }
-            $elements[] = [
-                'name' => $name,
-                'contents' => (string) $value,
-            ];
-        };
-
-        foreach ($fields as $key => $value) {
-            $appendField((string) $key, $value);
-        }
-
-        $appendFile = static function (string $name, mixed $file) use (&$appendFile, &$elements): void {
-            if (is_array($file)) {
-                foreach ($file as $k => $sub) {
-                    $appendFile($name . '[' . $k . ']', $sub);
-                }
-                return;
-            }
-            if (!$file instanceof UploadedFile) {
-                return;
-            }
-            $realPath = $file->getRealPath();
-            $contents = ($realPath !== false && is_file($realPath)) ? @file_get_contents($realPath) : false;
-            if ($contents === false) {
-                $contents = $file->getContent();
-            }
-            $elements[] = [
-                'name' => $name,
-                'contents' => $contents,
-                'filename' => $file->getClientOriginalName() ?: 'upload.bin',
-                'headers' => [
-                    'Content-Type' => $file->getClientMimeType() ?: 'application/octet-stream',
-                ],
-            ];
-        };
-
-        foreach ($files as $key => $file) {
-            $appendFile((string) $key, $file);
-        }
-
-        if ($elements === []) {
-            return $raw;
-        }
-
-        $multipart = new MultipartStream($elements);
-        foreach (array_keys($headers) as $headerName) {
-            if (strtolower($headerName) === 'content-type') {
-                unset($headers[$headerName]);
-            }
-        }
-        $headers['Content-Type'] = 'multipart/form-data; boundary=' . $multipart->getBoundary();
-
-        return (string) $multipart;
     }
 
     protected function isNoopTelemetryPath(string $upstreamPath): bool

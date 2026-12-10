@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Refatbd\LaravelClaudeMirror\Tests\Unit;
 
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
+use Refatbd\LaravelClaudeMirror\Exceptions\UpstreamRequestException;
 use Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken;
 use Refatbd\LaravelClaudeMirror\Services\ClaudeClient;
 use Refatbd\LaravelClaudeMirror\Services\SecurityService;
@@ -13,6 +14,44 @@ use Refatbd\LaravelClaudeMirror\Tests\TestCase;
 
 class ClaudeClientTest extends TestCase
 {
+    public function test_organization_verification_uses_a_server_side_json_request(): void
+    {
+        $transport = new class implements ClaudeTransportInterface {
+            public array $request = [];
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->request = [$method, $url, $options['headers']];
+
+                return new TransportResponse(200, [], '[{"uuid":"org-test"}]');
+            }
+        };
+        $client = new ClaudeClient($transport);
+
+        $this->assertSame([['uuid' => 'org-test']], $client->fetchOrganizations('sk-ant-sid01-test', null, 'TestClient'));
+        $this->assertSame(['GET', 'https://claude.ai/api/organizations', [
+            'Accept' => 'application/json',
+            'Cookie' => 'sessionKey=sk-ant-sid01-test',
+            'User-Agent' => 'TestClient',
+        ]], $transport->request);
+    }
+
+    public function test_detects_the_cloudflare_challenge_header_without_html_markers(): void
+    {
+        $transport = new class implements ClaudeTransportInterface {
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                return new TransportResponse(403, ['Cf-Mitigated' => ['challenge']], 'Opaque response');
+            }
+        };
+
+        $this->expectException(UpstreamRequestException::class);
+        $this->expectExceptionCode(403);
+        $this->expectExceptionMessage('Cloudflare returned a browser challenge.');
+
+        (new ClaudeClient($transport))->fetchOrganizations('test-session');
+    }
+
     public function test_derives_deterministic_non_secret_client_session_marker_and_device_id(): void
     {
         $security = $this->app->make(SecurityService::class);

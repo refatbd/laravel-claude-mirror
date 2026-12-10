@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Refatbd\LaravelClaudeMirror\Tests\Feature;
 
+use Illuminate\Http\UploadedFile;
 use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
 use Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken;
 use Refatbd\LaravelClaudeMirror\Services\Transport\TransportResponse;
@@ -11,6 +12,69 @@ use Refatbd\LaravelClaudeMirror\Tests\TestCase;
 
 class ClaudeBrowserProxyTest extends TestCase
 {
+    public function test_voice_relay_releases_only_the_matching_session_to_an_authorized_proxy(): void
+    {
+        $key = str_repeat('relay-key-', 4);
+        config(['claude-mirror.voice.relay_key' => $key]);
+        $org = '00000000-0000-4000-8000-000000000001';
+        $token = ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-voice-fixture',
+            'org_id' => $org,
+            'status' => 'active',
+        ]);
+        $endpoint = '/__claude_voice_authorize';
+        $headers = [
+            'Origin' => 'http://localhost',
+            'X-Claude-Voice-Key' => $key,
+            'X-Claude-Voice-Path' => "/api/ws/voice/webrtc/organizations/{$org}/chat_conversations/{$org}",
+        ];
+
+        $this->get($endpoint, array_replace($headers, ['X-Claude-Voice-Key' => 'wrong']))
+            ->assertNotFound()->assertHeaderMissing('X-Claude-Voice-Cookie');
+        $this->get($endpoint, array_replace($headers, ['Origin' => 'https://other.example']))
+            ->assertForbidden()->assertHeaderMissing('X-Claude-Voice-Cookie');
+        $this->get($endpoint, array_replace($headers, ['X-Claude-Voice-Path' => '/api/organizations']))
+            ->assertNotFound()->assertHeaderMissing('X-Claude-Voice-Cookie');
+        $this->get($endpoint, $headers)->assertNoContent()
+            ->assertHeader('X-Claude-Voice-Cookie', "sessionKey=sk-ant-sid01-voice-fixture; lastActiveOrg={$org}");
+        $this->assertSame(0, $token->fresh()->active_requests);
+    }
+
+    public function test_browser_proxy_forwards_parsed_multipart_uploads(): void
+    {
+        ClaudeMirrorToken::create([
+            'session_key' => 'sk-ant-sid01-browser-upload-test',
+            'org_id' => 'org-upload',
+            'status' => 'active',
+        ]);
+
+        $captured = [];
+        $this->app->instance(ClaudeTransportInterface::class, new class($captured) implements ClaudeTransportInterface {
+            public function __construct(private array &$captured) {}
+
+            public function send(string $method, string $url, array $options = []): TransportResponse
+            {
+                $this->captured[] = ['method' => $method, 'url' => $url, ...$options];
+                return new TransportResponse(200, ['Content-Type' => ['application/json']], '{"uploaded":true}');
+            }
+        });
+
+        $this->post('/project/example/attachments', [
+            'file' => UploadedFile::fake()->createWithContent('sample.txt', 'Claude Mirror upload fixture'),
+            'label' => 'Project attachment',
+        ], ['Content-Type' => 'multipart/form-data; boundary=consumed-by-php'])
+            ->assertOk()
+            ->assertJsonPath('uploaded', true);
+
+        $request = $captured[0];
+        $this->assertSame('https://claude.ai/project/example/attachments', $request['url']);
+        $this->assertStringStartsWith('multipart/form-data; boundary=', $request['headers']['Content-Type']);
+        $this->assertStringNotContainsString('consumed-by-php', $request['headers']['Content-Type']);
+        $this->assertStringContainsString('name="file"; filename="sample.txt"', $request['body']);
+        $this->assertStringContainsString('Claude Mirror upload fixture', $request['body']);
+        $this->assertMatchesRegularExpression('/name="label"(?:\r\n[^\r\n]+)*\r\n\r\nProject attachment\r\n--/', $request['body']);
+    }
+
     public function test_proxies_claude_web_routes_with_rewritten_urls_and_early_patch(): void
     {
         ClaudeMirrorToken::create([
