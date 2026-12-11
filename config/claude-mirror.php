@@ -40,8 +40,10 @@ return [
     ],
 
     'transport' => [
-        'driver' => env('CLAUDE_MIRROR_TRANSPORT', 'guzzle'), // guzzle | php_stream | sidecar
+        'driver' => env('CLAUDE_MIRROR_TRANSPORT', 'guzzle'), // guzzle | php_stream | binary | sidecar
         'sidecar_url' => env('CLAUDE_MIRROR_SIDECAR_URL', 'http://127.0.0.1:8789'),
+        'binary_path' => env('CLAUDE_MIRROR_TLS_BINARY', ''),
+        'binary_mode' => env('CLAUDE_MIRROR_TLS_BINARY_MODE', 'auto'), // auto | curl_impersonate | utls
         'impersonate' => env('CLAUDE_MIRROR_IMPERSONATE', 'chrome'),
     ],
 

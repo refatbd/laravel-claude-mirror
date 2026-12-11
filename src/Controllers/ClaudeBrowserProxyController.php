@@ -239,6 +239,19 @@ class ClaudeBrowserProxyController extends Controller
                 'body' => $body,
                 'proxy' => $this->resolveUpstreamProxy($ctx),
             ]);
+            if ($upstream->statusCode() === 403
+                && $request->isMethod('GET')
+                && !$isCacheableStatic
+                && ($ctx['token'] ?? null) instanceof \Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken
+            ) {
+                $this->claudeClient->captureEdgeCookiesFromHeaders($ctx['token'], $upstream->headers());
+                $retryHeaders = $this->buildUpstreamHeaders($request, $ctx, $upstreamOrigin, $targetPath, null, !$isArtifactOrigin);
+                $upstream = $this->transport->send($request->method(), $url, [
+                    'headers' => $retryHeaders,
+                    'body' => $body,
+                    'proxy' => $this->resolveUpstreamProxy($ctx),
+                ]);
+            }
         } catch (\Throwable $e) {
             $this->failures->record('upstream_transport_error', null, 'transport_error', $e->getMessage());
             $this->releaseClaudeProxyContext($ctx, false, 502, $e->getMessage());
@@ -246,7 +259,7 @@ class ClaudeBrowserProxyController extends Controller
         }
 
         $status = $upstream->statusCode();
-        if ($status < 400 && $status !== 302 && ($ctx['token'] ?? null) instanceof \Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken) {
+        if ($status !== 302 && ($ctx['token'] ?? null) instanceof \Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken) {
             $this->claudeClient->captureEdgeCookiesFromHeaders($ctx['token'], $upstream->headers());
         }
         $contentType = $upstream->headerLine('Content-Type') ?: 'text/html; charset=utf-8';
@@ -334,7 +347,8 @@ class ClaudeBrowserProxyController extends Controller
         }
 
         $response = response($outBody, $status, $flatHeaders);
-        if ($isHtml && !$isArtifactOrigin) {
+        $isRedirect = $status >= 300 && $status < 400;
+        if (($isHtml || $isRedirect) && !$isArtifactOrigin) {
             $response = $this->attachClientSessionCookies($response, $request, $ctx);
             $response = $this->attachSafeUpstreamShellCookies($response, $request, $upstream->headers());
         }

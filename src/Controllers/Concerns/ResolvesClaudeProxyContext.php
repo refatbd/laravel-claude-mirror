@@ -188,12 +188,8 @@ trait ResolvesClaudeProxyContext
             'pragma',
             'priority',
             'range',
-            'sec-ch-ua',
-            'sec-ch-ua-mobile',
-            'sec-ch-ua-platform',
             'sec-fetch-dest',
             'sec-fetch-mode',
-            'sec-fetch-site',
             'sec-fetch-user',
             'sentry-trace',
             'x-activity-session-id',
@@ -220,13 +216,16 @@ trait ResolvesClaudeProxyContext
         }
 
         $refererPath = $this->rewriteClientRefererPath($request, $ctx['base_path'] ?? '', $targetPath);
-        $headers['Origin'] = rtrim($upstreamOrigin, '/');
+        if (!$request->isMethod('GET') && !$request->isMethod('HEAD')) {
+            $headers['Origin'] = rtrim($upstreamOrigin, '/');
+        }
         $headers['Referer'] = rtrim($upstreamOrigin, '/') . $refererPath;
 
         /** @var ?ClaudeMirrorToken $token */
         $token = $ctx['token'] ?? null;
         if ($token instanceof ClaudeMirrorToken) {
             $headers['User-Agent'] = $token->user_agent ?: (string) config('claude-mirror.http.user_agent');
+            $this->applyClaudeClientHints($request, $headers);
             if ($includeSessionAuth) {
                 $extraCookies = $this->extractForwardableClientCookies($request, $targetPath, $headers['User-Agent']);
                 $cookieHeader = $this->claudeClient->buildUpstreamCookieHeader($token, $orgOverride, $extraCookies);
@@ -311,6 +310,38 @@ trait ResolvesClaudeProxyContext
         ));
 
         return $response;
+    }
+
+    protected function applyClaudeClientHints(Request $request, array &$headers): void
+    {
+        $ua = (string) ($headers['User-Agent'] ?? '');
+        $platform = match (true) {
+            stripos($ua, 'Android') !== false => '"Android"',
+            stripos($ua, 'iPhone') !== false || stripos($ua, 'iPad') !== false => '"iOS"',
+            stripos($ua, 'Macintosh') !== false || stripos($ua, 'Mac OS X') !== false => '"macOS"',
+            stripos($ua, 'Linux') !== false || stripos($ua, 'X11') !== false => '"Linux"',
+            default => '"Windows"',
+        };
+        $mobile = (stripos($ua, 'Mobile') !== false || stripos($ua, 'Android') !== false || stripos($ua, 'iPhone') !== false)
+            ? '?1'
+            : '?0';
+
+        if (preg_match('/Edg\/(\d+)/i', $ua, $edgeMatch)) {
+            $major = $edgeMatch[1];
+            $headers['sec-ch-ua'] = '"Microsoft Edge";v="' . $major . '", "Chromium";v="' . $major . '", "Not:A-Brand";v="24"';
+            $headers['sec-ch-ua-mobile'] = $mobile;
+            $headers['sec-ch-ua-platform'] = $platform;
+        } elseif (preg_match('/Chrome\/(\d+)/i', $ua, $chromeMatch)) {
+            $major = $chromeMatch[1];
+            $headers['sec-ch-ua'] = '"Chromium";v="' . $major . '", "Not:A-Brand";v="24", "Google Chrome";v="' . $major . '"';
+            $headers['sec-ch-ua-mobile'] = $mobile;
+            $headers['sec-ch-ua-platform'] = $platform;
+        }
+
+        if ($request->headers->has('sec-fetch-site')) {
+            $sfs = strtolower((string) $request->header('sec-fetch-site'));
+            $headers['sec-fetch-site'] = $sfs === 'cross-site' ? 'none' : $sfs;
+        }
     }
 
     /**

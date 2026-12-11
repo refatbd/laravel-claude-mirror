@@ -13,6 +13,7 @@ use Refatbd\LaravelClaudeMirror\Contracts\ClaudeTransportInterface;
 class TransportManager implements ClaudeTransportInterface
 {
     protected ?GuzzleTransport $phpStream = null;
+    protected ?BinaryTlsTransport $binary = null;
 
     public function __construct(
         protected GuzzleTransport $guzzle,
@@ -24,6 +25,7 @@ class TransportManager implements ClaudeTransportInterface
         $name = strtolower(trim((string) config('claude-mirror.transport.driver', 'guzzle')));
         return match ($name) {
             'php_stream' => $this->phpStream ??= new GuzzleTransport(usePhpStreams: true),
+            'binary' => $this->binary ??= new BinaryTlsTransport(),
             'sidecar' => $this->sidecar,
             default => $this->guzzle,
         };

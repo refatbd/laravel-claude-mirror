@@ -143,7 +143,21 @@ class ClaudeApiProxyController extends Controller
         }
 
         $status = $upstream->statusCode();
-        if ($status < 400 && $status !== 302 && ($ctx['token'] ?? null) instanceof \Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken) {
+        if ($status === 403
+            && !$isCompletionStream
+            && ($ctx['token'] ?? null) instanceof \Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken
+        ) {
+            $this->claudeClient->captureEdgeCookiesFromHeaders($ctx['token'], $upstream->headers());
+            $retryHeaders = $this->buildUpstreamHeaders($request, $ctx, $upstreamOrigin, $upstreamPath, $orgId);
+            $upstream = $this->transport->send($request->method(), $targetUrl, [
+                'headers' => $retryHeaders,
+                'body' => $body,
+                'proxy' => $this->resolveUpstreamProxy($ctx),
+                'stream' => $isCompletionStream,
+            ]);
+            $status = $upstream->statusCode();
+        }
+        if ($status !== 302 && ($ctx['token'] ?? null) instanceof \Refatbd\LaravelClaudeMirror\Models\ClaudeMirrorToken) {
             $this->claudeClient->captureEdgeCookiesFromHeaders($ctx['token'], $upstream->headers());
         }
         $contentType = $upstream->headerLine('Content-Type') ?: 'application/json';

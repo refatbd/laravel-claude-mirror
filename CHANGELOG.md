@@ -2,6 +2,19 @@
 
 All notable changes to `refatbd/laravel-claude-mirror` will be documented in this file.
 
+## [2.2.0] - 2026-12-11
+
+### Added
+
+- Added `BinaryTlsTransport` (`binary` transport driver via `proc_open()`) supporting standalone `curl-impersonate` and Go `utls` static binaries (`CLAUDE_MIRROR_TLS_BINARY`, `CLAUDE_MIRROR_TLS_BINARY_MODE`) without a Python/Node sidecar daemon.
+- Added `deployment/nginx-voice.conf` template for Nginx WebSocket voice/dictation relay (`/__claude_voice_authorize` `auth_request` + `/api/ws/...` upgrade proxy).
+
+### Fixed
+
+- Captured Cloudflare edge continuity cookies (`__cf_bm`, `_cfuvid`, `__cfruid`) even on `HTTP 403` responses and added automatic one-shot retry in both `ClaudeBrowserProxyController` and `ClaudeApiProxyController`.
+- Attached client session marker cookies (`lastActiveOrg`, `sessionKeyLC`, `sessionKeyV3LC`) on `302` redirects (`/` -> `/new`) in addition to `200` HTML responses.
+- Dynamically aligned `sec-ch-ua*` client-hint headers with the active `User-Agent`, normalized `sec-fetch-site: cross-site` to `none`, and omitted `Origin` on `GET`/`HEAD` requests in `ResolvesClaudeProxyContext`.
+
 ## [2.1.0] - 2026-12-10
 
 ### Added
