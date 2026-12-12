@@ -262,7 +262,7 @@ class ClaudeBrowserSessionCookiesTest extends TestCase
 
         $res1->assertStatus(200);
         $hdrs1 = array_change_key_case($captured[0]['headers'], CASE_LOWER);
-        $this->assertSame('"Chromium";v="134"', $hdrs1['sec-ch-ua'] ?? null);
+        $this->assertSame('"Chromium";v="134", "Not:A-Brand";v="24", "Google Chrome";v="134"', $hdrs1['sec-ch-ua'] ?? null);
         $this->assertSame('"Windows"', $hdrs1['sec-ch-ua-platform'] ?? null);
         $this->assertSame('same-origin', $hdrs1['sec-fetch-site'] ?? null);
         $this->assertSame('en-US', $hdrs1['x-app-locale'] ?? null);
