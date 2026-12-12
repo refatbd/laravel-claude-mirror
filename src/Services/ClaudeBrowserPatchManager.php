@@ -184,10 +184,22 @@ class ClaudeBrowserPatchManager
       for (var up in prefixMap) {
         if (!Object.prototype.hasOwnProperty.call(prefixMap, up)) continue;
         if (path === up || path.indexOf(up + '/') === 0 || path.indexOf(up + '?') === 0) {
-          return prefixMap[up] + path.slice(up.length);
+          var mapped = prefixMap[up];
+          if (basePath && mapped === up) {
+            return null;
+          }
+          return mapped + path.slice(up.length);
         }
       }
       return null;
+    }
+
+    function isLocalNonWorkspacePath(pathname) {
+      if (!pathname) return false;
+      return pathname === '/_uniai' || pathname.indexOf('/_uniai/') === 0 ||
+             pathname.indexOf('/__claude_') === 0 ||
+             pathname === '/manifest.webmanifest' || pathname === '/sw.js' ||
+             pathname === internalExact || pathname.indexOf(internalPrefix) === 0;
     }
 
     function isArtifactMountRootPath(p) {
@@ -280,13 +292,22 @@ class ClaudeBrowserPatchManager
             if (lp.indexOf(artifactMount + '/') !== 0 && lp !== artifactMount && isArtifactMountRootPath(lp)) {
               return localOrigin + artifactMount + lp;
             }
+          } else if (basePath) {
+            var bp = parsed.pathname + parsed.search + parsed.hash;
+            if (bp.indexOf(basePath + '/') !== 0 && bp !== basePath && bp.indexOf(basePath + '?') !== 0 && !isLocalNonWorkspacePath(parsed.pathname)) {
+              var mappedLocal = mapRootPrefix(bp);
+              if (mappedLocal !== null) {
+                return localOrigin + mappedLocal;
+              }
+              return localOrigin + basePath + bp;
+            }
           }
         }
       } catch (_e) {}
 
       if (u.charAt(0) === '/' && u.charAt(1) !== '/') {
         var relPathOnly = u.split('?')[0].split('#')[0];
-        if (relPathOnly === internalExact || relPathOnly.indexOf(internalPrefix) === 0) {
+        if (isLocalNonWorkspacePath(relPathOnly)) {
           return u;
         }
         if (isNoopTelemetryPath(relPathOnly)) {
