@@ -124,8 +124,13 @@ class ClaudeApiProxyController extends Controller
         $targetUrl = $this->resolveUpstreamTargetUrl($upstreamOrigin, $upstreamPath, $request, $ctx);
         $headers = $this->buildUpstreamHeaders($request, $ctx, $upstreamOrigin, $upstreamPath, $orgId);
         $body = $this->resolveRequestBodyAndHeaders($request, $headers);
+        $acceptLower = strtolower((string) $request->headers->get('Accept', ''));
+        $reqCtLower = strtolower((string) $request->headers->get('X-Claude-Upstream-Content-Type', (string) $request->headers->get('Content-Type', '')));
         $isCompletionStream = str_ends_with($upstreamPath, '/completion')
-            || str_contains(strtolower((string) $request->headers->get('Accept', '')), 'text/event-stream');
+            || str_ends_with($upstreamPath, '/StreamTimeline')
+            || str_ends_with($upstreamPath, '/watch')
+            || str_contains($acceptLower, 'text/event-stream')
+            || str_contains($reqCtLower, 'application/connect+proto');
 
         try {
             $upstream = $this->transport->send($request->method(), $targetUrl, [
@@ -162,8 +167,8 @@ class ClaudeApiProxyController extends Controller
         }
         $contentType = $upstream->headerLine('Content-Type') ?: 'application/json';
 
-        if ($status < 300 && stripos($contentType, 'text/event-stream') !== false) {
-            return $this->streamResponse($upstream, $request, $upstreamPath, $conversationId, $ctx);
+        if ($status < 300 && (stripos($contentType, 'text/event-stream') !== false || stripos($contentType, 'application/connect+proto') !== false)) {
+            return $this->streamResponse($upstream, $request, $upstreamPath, $conversationId, $ctx, $contentType);
         }
 
         if ($status === 304) {
@@ -282,25 +287,31 @@ class ClaudeApiProxyController extends Controller
         Request $request,
         string $upstreamPath,
         ?string $conversationId,
-        array $ctx
+        array $ctx,
+        string $contentType = 'text/event-stream; charset=utf-8'
     ): Response {
+        $isBinaryStream = stripos($contentType, 'application/connect+proto') !== false;
         $observer = new ClaudeStreamObserver($conversationId);
         $this->notifyStreamObserver('started', ['conversation_id' => $conversationId], $request, $upstreamPath, $ctx);
 
-        $response = response()->stream(function () use ($upstream, $observer, $request, $upstreamPath, $ctx): void {
+        $response = response()->stream(function () use ($upstream, $observer, $request, $upstreamPath, $ctx, $isBinaryStream): void {
             $hadError = false;
             $errMsg = null;
             $previousIgnoreUserAbort = ignore_user_abort(true);
 
             try {
-                $upstream->readStreamChunks(function (string $chunk) use ($observer, $request, $upstreamPath, $ctx): void {
-                    $safeChunk = $this->rewriter->scrubSecrets($chunk);
-                    $beforeEvents = $observer->eventCount();
-                    $observer->feed($safeChunk);
-                    if ($observer->eventCount() > $beforeEvents) {
-                        $this->notifyStreamObserver('delta', $observer->telemetry(), $request, $upstreamPath, $ctx);
+                $upstream->readStreamChunks(function (string $chunk) use ($observer, $request, $upstreamPath, $ctx, $isBinaryStream): void {
+                    if ($isBinaryStream) {
+                        echo $chunk;
+                    } else {
+                        $safeChunk = $this->rewriter->scrubSecrets($chunk);
+                        $beforeEvents = $observer->eventCount();
+                        $observer->feed($safeChunk);
+                        if ($observer->eventCount() > $beforeEvents) {
+                            $this->notifyStreamObserver('delta', $observer->telemetry(), $request, $upstreamPath, $ctx);
+                        }
+                        echo $safeChunk;
                     }
-                    echo $safeChunk;
                     if (ob_get_level() > 0) {
                         @ob_flush();
                     }
@@ -315,7 +326,7 @@ class ClaudeApiProxyController extends Controller
             } finally {
                 try {
                     $result = $observer->finish($hadError, $errMsg);
-                    $completed = $result['event'] === 'completed';
+                    $completed = $result['event'] === 'completed' || $isBinaryStream;
                     $this->releaseClaudeProxyContext($ctx, $completed, $completed ? 200 : 502, $errMsg);
                     $this->notifyStreamObserver($result['event'], $result['telemetry'], $request, $upstreamPath, $ctx);
                 } finally {
@@ -323,7 +334,7 @@ class ClaudeApiProxyController extends Controller
                 }
             }
         }, 200, [
-            'Content-Type' => 'text/event-stream; charset=utf-8',
+            'Content-Type' => $isBinaryStream ? $contentType : 'text/event-stream; charset=utf-8',
             'Cache-Control' => 'no-cache, no-transform',
             'Connection' => 'keep-alive',
             'X-Accel-Buffering' => 'no',

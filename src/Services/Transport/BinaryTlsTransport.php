@@ -38,11 +38,14 @@ class BinaryTlsTransport implements ClaudeTransportInterface
     protected function sendViaCurlImpersonate(string $binary, string $method, string $url, array $options): TransportResponse
     {
         $method = strtoupper($method);
-        $isStreaming = !empty($options['stream']) && is_callable($options['stream']);
-        $timeout = (int) max(10, (float) ($options['timeout'] ?? config('claude-mirror.http.timeout', 120)));
+        $isStreaming = !empty($options['stream']);
+        $timeout = (int) max($isStreaming ? 300 : 10, (float) ($options['timeout'] ?? config('claude-mirror.http.timeout', 120)));
         $connectTimeout = (int) max(5, (float) ($options['connect_timeout'] ?? config('claude-mirror.http.connect_timeout', 15)));
 
         $cmd = [$binary, '-sS', '-i', '--http2', '--max-time', (string) $timeout, '--connect-timeout', (string) $connectTimeout, '-X', $method];
+        if ($isStreaming) {
+            $cmd[] = '-N';
+        }
 
         if (!($options['verify_ssl'] ?? config('claude-mirror.http.verify_ssl', true))) {
             $cmd[] = '-k';
@@ -113,7 +116,8 @@ class BinaryTlsTransport implements ClaudeTransportInterface
             $headersParsed = false;
             $statusCode = 0;
             $parsedHeaders = [];
-            $streamCallback = $isStreaming ? $options['stream'] : null;
+            $streamCallback = ($isStreaming && is_callable($options['stream'])) ? $options['stream'] : null;
+            $deferStreamDriver = $isStreaming && $streamCallback === null;
 
             while (!feof($pipes[1])) {
                 $chunk = fread($pipes[1], 8192);
@@ -133,6 +137,28 @@ class BinaryTlsTransport implements ClaudeTransportInterface
                         $statusCode = $code;
                         $parsedHeaders = $hdrs;
                         $headersParsed = true;
+                        if ($deferStreamDriver && $statusCode > 0 && $statusCode < 300) {
+                            $initialBody = $rest;
+                            return new TransportResponse($statusCode, $parsedHeaders, null, static function (callable $onChunk) use ($process, $pipes, $initialBody): void {
+                                try {
+                                    if ($initialBody !== '') {
+                                        $onChunk($initialBody);
+                                    }
+                                    while (!feof($pipes[1])) {
+                                        $nextChunk = fread($pipes[1], 8192);
+                                        if ($nextChunk === false || $nextChunk === '') {
+                                            continue;
+                                        }
+                                        $onChunk($nextChunk);
+                                    }
+                                } finally {
+                                    @fclose($pipes[1]);
+                                    @fclose($pipes[2]);
+                                    @proc_terminate($process);
+                                    @proc_close($process);
+                                }
+                            });
+                        }
                         if ($rest !== '') {
                             if ($streamCallback !== null && $statusCode < 300) {
                                 $streamCallback($rest, $statusCode, $parsedHeaders);

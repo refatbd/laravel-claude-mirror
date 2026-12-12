@@ -2,6 +2,13 @@
 
 All notable changes to `refatbd/laravel-claude-mirror` will be documented in this file.
 
+## [2.2.4] - 2026-12-12
+
+### Fixed
+
+- Implemented live `$streamDriver` pipe streaming with `--no-buffer` (`-N`) in `BinaryTlsTransport::sendViaCurlImpersonate()` when `stream: true` is passed, eliminating full-response buffering and timeout-induced `"Can't connect. Retrying"` / `"Claude's replies aren't reaching this page"` errors.
+- Enabled real-time streaming in `ClaudeApiProxyController` for Connect-RPC `application/connect+proto` (`/StreamTimeline`) and `/watch` endpoints while preserving binary framing and `Content-Type`.
+
 ## [2.2.3] - 2026-12-12
 
 ### Fixed
