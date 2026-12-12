@@ -2,6 +2,12 @@
 
 All notable changes to `refatbd/laravel-claude-mirror` will be documented in this file.
 
+## [2.2.2] - 2026-12-12
+
+### Fixed
+
+- Stripped `curl-impersonate` built-in browser navigation headers (`Sec-Fetch-User`, `Upgrade-Insecure-Requests`, `Cache-Control`) on non-navigation API/fetch requests in `BinaryTlsTransport::sendViaCurlImpersonate()` so Anthropic's cross-site middleware does not reject `/v1/environment_providers/*` (Claude Code) and `/v1/design/*` requests with `403 cross_site_request`.
+
 ## [2.2.1] - 2026-12-12
 
 ### Added

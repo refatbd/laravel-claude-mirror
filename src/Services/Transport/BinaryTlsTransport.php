@@ -55,13 +55,29 @@ class BinaryTlsTransport implements ClaudeTransportInterface
         }
 
         $headers = is_array($options['headers'] ?? null) ? $options['headers'] : [];
+        $lowerHeaderKeys = [];
         foreach ($headers as $name => $value) {
             if (!is_string($name) || trim($name) === '' || strtolower(trim($name)) === 'content-length') {
                 continue;
             }
+            $lowerHeaderKeys[strtolower(trim($name))] = true;
             $val = is_array($value) ? implode(', ', $value) : (string) $value;
             $cmd[] = '-H';
             $cmd[] = trim($name) . ': ' . str_replace(["\r", "\n"], ' ', $val);
+        }
+        // Strip curl-impersonate's built-in browser navigation headers on API/fetch requests
+        // so Anthropic's cross-site/CSRF middleware does not reject them with cross_site_request.
+        if (!isset($lowerHeaderKeys['sec-fetch-user'])) {
+            $cmd[] = '-H';
+            $cmd[] = 'Sec-Fetch-User:';
+        }
+        if (!isset($lowerHeaderKeys['upgrade-insecure-requests'])) {
+            $cmd[] = '-H';
+            $cmd[] = 'Upgrade-Insecure-Requests:';
+        }
+        if (!isset($lowerHeaderKeys['cache-control'])) {
+            $cmd[] = '-H';
+            $cmd[] = 'Cache-Control:';
         }
 
         $body = $options['body'] ?? null;
