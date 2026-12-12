@@ -211,6 +211,7 @@ trait ResolvesClaudeProxyContext
             if (in_array($lower, $allowedForward, true)
                 || str_starts_with($lower, 'anthropic-')
                 || str_starts_with($lower, 'x-stainless-')
+                || str_starts_with($lower, 'x-frame-')
                 || str_starts_with($lower, 'connect-')) {
                 $headers[$rawName] = is_array($values) ? implode(', ', $values) : (string) $values;
             }

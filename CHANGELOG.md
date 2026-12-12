@@ -2,6 +2,12 @@
 
 All notable changes to `refatbd/laravel-claude-mirror` will be documented in this file.
 
+## [2.2.3] - 2026-12-12
+
+### Fixed
+
+- Forwarded `x-frame-*` headers (`x-frame-cp`, `x-frame-surface`, `x-frame-platform`, `x-frame-client-version`, `x-frame-session-id`, etc.) in `ResolvesClaudeProxyContext::buildUpstreamHeaders()` so `/api/frame/*` (Your library / Artifacts / Folders) endpoints route properly upstream and return `200 OK` instead of `404`.
+
 ## [2.2.2] - 2026-12-12
 
 ### Fixed
