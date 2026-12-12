@@ -2,6 +2,18 @@
 
 All notable changes to `refatbd/laravel-claude-mirror` will be documented in this file.
 
+## [2.2.1] - 2026-12-12
+
+### Added
+
+- Added ModSecurity-safe protobuf RPC tunneling (`wrapFetch` base64 JSON wrapper + `ForwardsClaudeRequestBody` decoder via `X-Claude-Upstream-Content-Type`) so `application/proto` and `application/connect+proto` requests pass OWASP CRS rule `920420` without server changes.
+- Added `/__claude_diag` diagnostic beacon and client-side WAF/5xx error reporting in `ClaudeBrowserPatchManager` and `ClaudeBrowserProxyController`.
+
+### Fixed
+
+- Stripped `data-ion-no-sidebar="visit"` and `data-ion-default-route-hint-outcome="no_cookie"` from proxied `claude-ai/v2` HTML `<head>` so the Ion/Hub chat runtime and composer mount cleanly.
+- Added `sec-fetch-site` to `$allowedForward` in `ResolvesClaudeProxyContext::buildUpstreamHeaders()` so same-origin browser requests preserve `Sec-Fetch-Site: same-origin` upstream.
+
 ## [2.2.0] - 2026-12-11
 
 ### Added

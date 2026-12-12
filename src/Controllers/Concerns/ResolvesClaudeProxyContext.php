@@ -190,6 +190,7 @@ trait ResolvesClaudeProxyContext
             'range',
             'sec-fetch-dest',
             'sec-fetch-mode',
+            'sec-fetch-site',
             'sec-fetch-user',
             'sentry-trace',
             'x-activity-session-id',

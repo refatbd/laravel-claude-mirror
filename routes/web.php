@@ -161,6 +161,9 @@ $registerRoutes = static function () use (
         ->where('path', '.*')
         ->withoutMiddleware($statelessSkip);
 
+    Route::post('/__claude_diag', [ClaudeBrowserProxyController::class, 'diag'])
+        ->withoutMiddleware($statelessSkip);
+
     Route::any('/__claude_assets_proxy/{path?}', [ClaudeBrowserProxyController::class, 'assetsProxy'])
         ->where('path', '.*')
         ->withoutMiddleware($statelessSkip);

@@ -46,6 +46,29 @@ class ClaudeBrowserProxyController extends Controller
         return response('', 204, ['Cache-Control' => 'no-store']);
     }
 
+    public function diag(Request $request): Response
+    {
+        if (!$this->guardRequest($request) || !$this->security->isAllowedHost($request->getHost())) {
+            return response('', 204, ['Cache-Control' => 'no-store']);
+        }
+        $payload = json_decode((string) $request->getContent(), true);
+        if (is_array($payload)) {
+            $status = (int) ($payload['status'] ?? 0);
+            $url = mb_strimwidth((string) ($payload['url'] ?? ''), 0, 180, '...');
+            $ct = mb_strimwidth((string) ($payload['contentType'] ?? ''), 0, 80, '');
+            $kind = preg_replace('/[^a-z0-9_]/i', '_', (string) ($payload['kind'] ?? 'client_waf_block'));
+            if ($status >= 400 && $url !== '') {
+                $this->failures->record(
+                    'client_' . $kind . '_' . $status,
+                    null,
+                    'waf_or_client_http_' . $status,
+                    "Client reported HTTP {$status} ({$ct}) on {$url}"
+                );
+            }
+        }
+        return response('', 204, ['Cache-Control' => 'no-store']);
+    }
+
     public function assetsProxy(Request $request, string $path = ''): Response
     {
         if (!$this->guardRequest($request)) {

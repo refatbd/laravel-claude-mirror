@@ -20,6 +20,27 @@ trait ForwardsClaudeRequestBody
         }
 
         $raw = (string) $request->getContent();
+        $upstreamCt = trim((string) $request->headers->get('X-Claude-Upstream-Content-Type', ''));
+        if ($upstreamCt !== '') {
+            foreach (array_keys($headers) as $headerName) {
+                if (strtolower($headerName) === 'content-type') {
+                    unset($headers[$headerName]);
+                }
+            }
+            $headers['Content-Type'] = $upstreamCt;
+            if ($raw !== '') {
+                $decoded = json_decode($raw, true);
+                if (is_array($decoded) && array_key_exists('__claude_b64', $decoded) && is_string($decoded['__claude_b64'])) {
+                    if ($decoded['__claude_b64'] === '') {
+                        return '';
+                    }
+                    $bin = base64_decode($decoded['__claude_b64'], true);
+                    if ($bin !== false) {
+                        return $bin;
+                    }
+                }
+            }
+        }
         if ($raw !== '') {
             $contentEncoding = $request->headers->get('Content-Encoding');
             if ($contentEncoding !== null && $contentEncoding !== '') {

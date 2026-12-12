@@ -67,6 +67,8 @@ class ClaudeBrowserPatchManager
     ): string {
         $html = preg_replace('#<script\s+data-claude-mirror-patch="early">[\s\S]*?</script>#i', '', $html) ?? $html;
         $html = preg_replace('/<meta\s+http-equiv=["\']Content-Security-Policy["\'][^>]*>/i', '', $html) ?? $html;
+        $html = preg_replace('/\s+data-ion-no-sidebar=(["\'])visit\1/i', '', $html) ?? $html;
+        $html = preg_replace('/\s+data-ion-default-route-hint-outcome=(["\'])no_cookie\1/i', '', $html) ?? $html;
 
         if ($localOrigin !== '') {
             $html = $this->rewriter->rewriteText($html, $localOrigin, 'text/html', $basePath, $artifactMode, $artifactMountPrefix);
@@ -166,6 +168,16 @@ class ClaudeBrowserPatchManager
           }
         } catch (_he) {}
       }
+    }
+
+    if (!artifactMount && basePath && window.history && typeof window.history.replaceState === 'function') {
+      try {
+        var bInitPath = window.location.pathname;
+        if (bInitPath === basePath || bInitPath.indexOf(basePath + '/') === 0) {
+          var bStripped = bInitPath.slice(basePath.length) || '/';
+          window.history.replaceState(window.history.state, '', bStripped + window.location.search + window.location.hash);
+        }
+      } catch (_be) {}
     }
 
     function mapRootPrefix(path) {
@@ -545,16 +557,83 @@ class ClaudeBrowserPatchManager
       }
     }
 
+    function bytesToBase64(bytes) {
+      var bin = '';
+      var chunk = 0x8000;
+      for (var i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return btoa(bin);
+    }
+
+    function tunnelProtoInit(initObj) {
+      if (!initObj || !initObj.headers) return null;
+      var hdrs = new Headers(initObj.headers);
+      var ct = hdrs.get('content-type') || '';
+      if (!/^application\/(?:connect\+)?proto\b/i.test(ct)) return null;
+      hdrs.set('X-Claude-Upstream-Content-Type', ct);
+      hdrs.set('Content-Type', 'application/json');
+      var nextInit = {};
+      for (var k in initObj) nextInit[k] = initObj[k];
+      nextInit.headers = hdrs;
+      var b = initObj.body;
+      if (b == null || b === '') {
+        nextInit.body = '{"__claude_b64":""}';
+        return nextInit;
+      }
+      if (b instanceof ArrayBuffer) {
+        nextInit.body = JSON.stringify({ __claude_b64: bytesToBase64(new Uint8Array(b)) });
+        return nextInit;
+      }
+      if (ArrayBuffer.isView(b)) {
+        nextInit.body = JSON.stringify({ __claude_b64: bytesToBase64(new Uint8Array(b.buffer, b.byteOffset, b.byteLength)) });
+        return nextInit;
+      }
+      if (typeof b === 'string') {
+        var enc = new TextEncoder().encode(b);
+        nextInit.body = JSON.stringify({ __claude_b64: bytesToBase64(enc) });
+        return nextInit;
+      }
+      if (typeof Blob !== 'undefined' && b instanceof Blob) {
+        return b.arrayBuffer().then(function(buf) {
+          nextInit.body = JSON.stringify({ __claude_b64: bytesToBase64(new Uint8Array(buf)) });
+          return nextInit;
+        });
+      }
+      return null;
+    }
+
+    var lastDiagAt = 0;
+    function reportClientDiag(delegate, reqUrl, status, ct, kind) {
+      try {
+        var now = Date.now();
+        if (now - lastDiagAt < 10000) return;
+        if (!reqUrl || reqUrl.indexOf('/__claude_diag') !== -1 || reqUrl.indexOf('/__claude_noop') !== -1) return;
+        lastDiagAt = now;
+        delegate.apply(window, [localOrigin + '/__claude_diag', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ status: status, url: String(reqUrl).slice(0, 180), contentType: ct, kind: kind })
+        }]).catch(function() {});
+      } catch (_de) {}
+    }
+
     function wrapFetch(delegate) {
       var wrapped = function(input, init) {
+        var targetUrl = '';
         try {
           if (typeof input === 'string') {
             input = rewriteUrl(input);
+            targetUrl = input;
           } else if (input instanceof URL) {
             input = rewriteUrl(input.href);
+            targetUrl = input;
           } else if (input && typeof input === 'object' && typeof input.url === 'string') {
             var rewritten = rewriteUrl(input.url);
-            if (rewritten !== input.url) {
+            targetUrl = rewritten;
+            var reqCt = input.headers ? (input.headers.get('content-type') || '') : '';
+            if (rewritten !== input.url || /^application\/(?:connect\+)?proto\b/i.test(reqCt)) {
               var base = {
                 method: input.method, headers: input.headers, mode: input.mode,
                 credentials: input.credentials, cache: input.cache, redirect: input.redirect,
@@ -565,7 +644,11 @@ class ClaudeBrowserPatchManager
                 return input.clone().arrayBuffer().then(function(buf) {
                   base.body = buf;
                   if (init) for (var k in init) base[k] = init[k];
-                  return delegate.apply(window, [rewritten, base]);
+                  var tun = tunnelProtoInit(base);
+                  if (tun && typeof tun.then === 'function') {
+                    return tun.then(function(resolved) { return delegate.apply(window, [rewritten, resolved]); });
+                  }
+                  return delegate.apply(window, [rewritten, tun || base]);
                 });
               }
               if (init) for (var k in init) base[k] = init[k];
@@ -573,8 +656,31 @@ class ClaudeBrowserPatchManager
               init = base;
             }
           }
+          var tunned = tunnelProtoInit(init);
+          if (tunned) {
+            if (typeof tunned.then === 'function') {
+              return tunned.then(function(resolved) { return delegate.apply(window, [input, resolved]); });
+            }
+            init = tunned;
+          }
         } catch (_err) {}
-        return delegate.apply(window, [input, init]);
+        var p = delegate.apply(window, [input, init]);
+        try {
+          if (p && typeof p.then === 'function' && targetUrl && /\/(?:claudeai-rpc|v1|api|edge-api)\//.test(targetUrl)) {
+            return p.then(function(res) {
+              try {
+                if (res && (res.status === 403 || res.status >= 500)) {
+                  var rct = (res.headers && res.headers.get('content-type')) || '';
+                  if (res.status >= 500 || rct.indexOf('text/html') !== -1) {
+                    reportClientDiag(delegate, targetUrl, res.status, rct, res.status === 403 ? 'waf_html_block' : 'upstream_http');
+                  }
+                }
+              } catch (_re) {}
+              return res;
+            });
+          }
+        } catch (_pe) {}
+        return p;
       };
       try { Object.defineProperty(wrapped, '__claudeMirrorPatch', { value: true }); } catch (_e) {}
       return wrapped;
@@ -641,19 +747,8 @@ class ClaudeBrowserPatchManager
       window.WebSocket.CLOSED = OrigWS.CLOSED;
     }
 
-    if (basePath && window.history) {
-      ['pushState', 'replaceState'].forEach(function(fn) {
-        var orig = window.history[fn];
-        if (typeof orig === 'function') {
-          window.history[fn] = function(state, title, url) {
-            if (typeof url === 'string' && url.charAt(0) === '/' && url.charAt(1) !== '/' && url.indexOf(basePath + '/') !== 0 && url !== basePath && url !== internalExact && url.indexOf(internalPrefix) !== 0) {
-              url = basePath + url;
-            }
-            return orig.call(this, state, title, url);
-          };
-        }
-      });
-    }
+    // Note: Keep window.location.pathname without basePath for Claude's Next.js App Router
+    // so usePathname() sees /new and /chat/... instead of /w/{slug}/...
   } catch (_e) {} finally {
     if (document.currentScript && document.currentScript.parentNode) {
       document.currentScript.parentNode.removeChild(document.currentScript);
