@@ -314,18 +314,75 @@ class SecurityService
         return hash_equals($expected, $sig) ? (int) $payload : null;
     }
 
+    /**
+     * Host headers that always identify this machine.
+     */
+    private const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
+
+    /**
+     * Reduce a Host header to a bare hostname, port and brackets removed.
+     *
+     * Splitting on the first colon loses every IPv6 literal, because "[::1]:8000"
+     * and "::1" both carry colons inside the address. parse_url() is no help on
+     * its own either: it reads "http://::1" as the host ":", so the literals are
+     * separated out before it is asked anything.
+     */
+    private function normaliseHost(?string $host): string
+    {
+        $host = trim((string) $host);
+        if ($host === '') {
+            return '';
+        }
+
+        // "[::1]" or "[::1]:8000" — the form a browser actually sends.
+        if (str_starts_with($host, '[')) {
+            $end = strpos($host, ']');
+
+            return $end === false ? '' : strtolower(substr($host, 1, $end - 1));
+        }
+
+        // "::1" — not a valid Host header, but the form configuration lists and
+        // PHP's own constants use, so it is accepted when comparing.
+        if (substr_count($host, ':') > 1) {
+            return strtolower($host);
+        }
+
+        $parsed = parse_url('http://' . $host, PHP_URL_HOST);
+
+        return is_string($parsed) ? strtolower(trim($parsed, '[]')) : '';
+    }
+
     public function isAllowedHost(?string $host): bool
     {
         $allowed = config('claude-mirror.allowed_hosts', []);
-        if (!is_array($allowed) || $allowed === []) {
-            return true;
+        if (!is_array($allowed)) {
+            $allowed = [];
         }
 
-        if ($host === null || trim($host) === '') {
+        $hostname = $this->normaliseHost($host);
+        if ($hostname === '') {
             return false;
         }
 
-        $hostname = strtolower(explode(':', trim($host), 2)[0]);
+        // An empty allowlist means the deployment has not restricted anything.
+        if ($allowed === []) {
+            return true;
+        }
+
+        // A request addressed to this machine is never a misdirected one, and the
+        // application's own host is implied by APP_URL. Both are accepted before
+        // the list is consulted, matching laravel-chatgpt-mirror; without them a
+        // non-empty list locks out local development and any reverse proxy that
+        // forwards Host: 127.0.0.1 rather than the public name.
+        if (in_array($hostname, self::LOOPBACK_HOSTS, true)) {
+            return true;
+        }
+
+        $appHost = $this->normaliseHost((string) parse_url((string) config('app.url', ''), PHP_URL_HOST));
+        if ($appHost !== '' && $hostname === $appHost) {
+            return true;
+        }
+
         foreach ($allowed as $entry) {
             $pattern = strtolower(trim((string) $entry));
             if ($pattern === '') {
@@ -343,12 +400,12 @@ class SecurityService
         }
 
         if ((string) config('claude-mirror.artifacts.mode', 'subpath') === 'subdomain') {
-            $ucDomain = strtolower(explode(':', trim((string) config('claude-mirror.artifacts.usercontent_domain', '')), 2)[0]);
+            $ucDomain = $this->normaliseHost((string) config('claude-mirror.artifacts.usercontent_domain', ''));
             if ($ucDomain !== '' && $hostname === $ucDomain) {
                 return true;
             }
 
-            $frameDomain = strtolower(explode(':', trim((string) config('claude-mirror.artifacts.frame_domain', '')), 2)[0]);
+            $frameDomain = $this->normaliseHost((string) config('claude-mirror.artifacts.frame_domain', ''));
             if ($frameDomain !== '' && str_ends_with($hostname, '.' . $frameDomain)) {
                 $frameId = substr($hostname, 0, -(strlen($frameDomain) + 1));
                 if ($frameId !== '' && preg_match('/^[a-z0-9-]+$/', $frameId) === 1) {
