@@ -2,6 +2,13 @@
 
 All notable changes to `refatbd/laravel-claude-mirror` will be documented in this file.
 
+## [2.2.5] - 2026-12-14
+
+### Fixed
+
+- `SecurityService::isAllowedHost()` no longer answers `421 Misdirected Request` for the machine's own address. A non-empty `claude-mirror.allowed_hosts` used to be the entire allowlist, so `127.0.0.1`, `localhost` and `::1` were rejected unless listed by hand — breaking local development, and any reverse proxy that forwards `Host: 127.0.0.1` rather than the public name. Loopback and the host from `APP_URL` are now accepted before the list is consulted, matching `refatbd/laravel-chatgpt-mirror`.
+- Host headers carrying an IPv6 literal are parsed correctly. Reducing a header with `explode(':', $host, 2)[0]` left `[::1]:8000` and `::1` as an empty string, so every IPv6 request was refused. The same fix applies to the `artifacts.usercontent_domain` and `artifacts.frame_domain` comparisons.
+
 ## [2.2.4] - 2026-12-12
 
 ### Fixed

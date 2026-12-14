@@ -87,6 +87,59 @@ class SecurityAndFailureTrackerTest extends TestCase
         $this->assertFalse($security->isAllowedHost('evil.example.com'));
     }
 
+    public function test_allowed_host_accepts_loopback_and_app_url_without_listing_them(): void
+    {
+        $security = new SecurityService();
+
+        config()->set('app.url', 'https://claude.example.com');
+        config()->set('claude-mirror.allowed_hosts', ['tenant.example.com']);
+
+        // A non-empty allowlist used to reject every one of these, which broke
+        // local development and reverse proxies that forward Host: 127.0.0.1.
+        $this->assertTrue($security->isAllowedHost('127.0.0.1'));
+        $this->assertTrue($security->isAllowedHost('127.0.0.1:8000'));
+        $this->assertTrue($security->isAllowedHost('localhost:8000'));
+        $this->assertTrue($security->isAllowedHost('LOCALHOST'));
+
+        // The application's own host is implied by APP_URL.
+        $this->assertTrue($security->isAllowedHost('claude.example.com'));
+
+        // The list itself keeps working, and nothing else gets in.
+        $this->assertTrue($security->isAllowedHost('tenant.example.com'));
+        $this->assertFalse($security->isAllowedHost('evil.example.com'));
+    }
+
+    public function test_allowed_host_understands_ipv6_literals(): void
+    {
+        $security = new SecurityService();
+
+        config()->set('app.url', 'https://claude.example.com');
+        config()->set('claude-mirror.allowed_hosts', ['claude.example.com']);
+
+        // Splitting a Host header on its first colon reduced every IPv6 literal
+        // to an empty string, so these all answered 421 Misdirected Request.
+        $this->assertTrue($security->isAllowedHost('::1'));
+        $this->assertTrue($security->isAllowedHost('[::1]'));
+        $this->assertTrue($security->isAllowedHost('[::1]:8000'));
+
+        $this->assertFalse($security->isAllowedHost('[2001:db8::1]:8000'));
+        $this->assertFalse($security->isAllowedHost(''));
+        $this->assertFalse($security->isAllowedHost(null));
+    }
+
+    public function test_allowed_host_matches_wildcard_entries(): void
+    {
+        $security = new SecurityService();
+
+        config()->set('app.url', '');
+        config()->set('claude-mirror.allowed_hosts', ['*.example.com']);
+
+        $this->assertTrue($security->isAllowedHost('tenant.example.com'));
+        $this->assertTrue($security->isAllowedHost('tenant.example.com:8443'));
+        $this->assertFalse($security->isAllowedHost('example.com'));
+        $this->assertFalse($security->isAllowedHost('evil.com'));
+    }
+
     public function test_dynamic_config_persists_and_applies_runtime_overrides(): void
     {
         $dynamic = new DynamicConfigService();
