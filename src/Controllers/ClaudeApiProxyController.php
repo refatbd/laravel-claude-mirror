@@ -299,6 +299,12 @@ class ClaudeApiProxyController extends Controller
             $errMsg = null;
             $previousIgnoreUserAbort = ignore_user_abort(true);
 
+            // Nothing here ever lifted PHP's own execution limit, so a host's
+            // default cut long replies off however generous the transport's
+            // timeouts were. The transport already bounds the stream's life.
+            $streamTimeout = (int) config('claude-mirror.http.stream_timeout', 3600);
+            @set_time_limit($streamTimeout > 0 ? $streamTimeout + 60 : 0);
+
             try {
                 $upstream->readStreamChunks(function (string $chunk) use ($observer, $request, $upstreamPath, $ctx, $isBinaryStream): void {
                     if ($isBinaryStream) {
@@ -326,7 +332,12 @@ class ClaudeApiProxyController extends Controller
             } finally {
                 try {
                     $result = $observer->finish($hadError, $errMsg);
-                    $completed = $result['event'] === 'completed' || $isBinaryStream;
+                    // A binary stream carries no events the observer can read,
+                    // so its outcome has to come from whether the read threw.
+                    // Treating every binary stream as complete recorded failed
+                    // replies as successful ones, which is why a broken stream
+                    // never showed up in anybody's telemetry.
+                    $completed = $isBinaryStream ? !$hadError : $result['event'] === 'completed';
                     $this->releaseClaudeProxyContext($ctx, $completed, $completed ? 200 : 502, $errMsg);
                     $this->notifyStreamObserver($result['event'], $result['telemetry'], $request, $upstreamPath, $ctx);
                 } finally {

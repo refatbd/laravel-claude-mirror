@@ -2,6 +2,19 @@
 
 All notable changes to `refatbd/laravel-claude-mirror` will be documented in this file.
 
+## [2.3.0] - 2026-12-15
+
+### Fixed
+
+- **A streamed reply is no longer cut off part-way through.** `http.read_timeout` was spent as `CURLOPT_TIMEOUT`, which caps the whole transfer rather than the idle time between bytes, so a reply that was simply long was ended mid-sentence at the 180-second default. `read_timeout` now means what its name says: the time a stream may go quiet, enforced in the read loop itself rather than through `CURLOPT_LOW_SPEED_*`, which measures an average and so stays healthy for a long time after a stream dies.
+- **A stream that breaks now reports it.** `curl_multi` keeps a transfer's result on the multi handle, and the streaming loop never read it, so a cut connection looked exactly like a finished reply — which is why nothing in any log or counter marked the break. A transfer that ends with an error, or that goes idle past `read_timeout`, now raises `UpstreamRequestException`.
+- **PHP's own execution limit is lifted for a streamed reply.** Nothing in this package ever called `set_time_limit`, so a host's default (often 30 or 180 seconds) cut long replies off however generous the transport's timeouts were. The limit is now the stream's own cap plus a minute.
+- **A binary stream's outcome is no longer assumed to be success.** `application/connect+proto` carries no events the stream observer can read, and every such stream was recorded as completed — a failed reply released its token slot with status 200, left `consecutive_errors` at zero and wrote nothing to the failure log. The outcome now comes from whether the read threw.
+
+### Added
+
+- `http.stream_timeout` (`CLAUDE_MIRROR_STREAM_TIMEOUT`, default 3600) caps the whole life of one streamed reply, which is what `read_timeout` used to do by accident. Set it to 0 to remove the cap and leave `read_timeout` as the only guard.
+
 ## [2.2.5] - 2026-12-14
 
 ### Fixed

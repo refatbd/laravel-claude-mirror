@@ -50,7 +50,12 @@ return [
     'http' => [
         'proxy' => env('CLAUDE_MIRROR_HTTP_PROXY', null),
         'timeout' => (int) env('CLAUDE_MIRROR_REQUEST_TIMEOUT', 120),
+        // Idle time allowed between bytes, not the life of the request.
         'read_timeout' => (int) env('CLAUDE_MIRROR_READ_TIMEOUT', 180),
+        // The whole life of one streamed reply. 0 removes the cap and leaves
+        // read_timeout as the only guard against a connection that has gone
+        // quiet. Keep it above the longest answer your users ask for.
+        'stream_timeout' => (int) env('CLAUDE_MIRROR_STREAM_TIMEOUT', 3600),
         'connect_timeout' => (int) env('CLAUDE_MIRROR_CONNECT_TIMEOUT', 15),
         'verify_ssl' => env('CLAUDE_MIRROR_VERIFY_SSL', true),
         'user_agent' => env(

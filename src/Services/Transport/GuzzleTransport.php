@@ -141,6 +141,7 @@ class GuzzleTransport implements ClaudeTransportInterface
         };
 
         $readTimeout = (float) ($options['read_timeout'] ?? config('claude-mirror.http.read_timeout', 180));
+        $streamTimeout = (float) ($options['stream_timeout'] ?? config('claude-mirror.http.stream_timeout', 3600));
         $connectTimeout = (float) ($options['connect_timeout'] ?? config('claude-mirror.http.connect_timeout', 15));
         $verify = (bool) ($options['verify_ssl'] ?? config('claude-mirror.http.verify_ssl', true));
 
@@ -150,7 +151,12 @@ class GuzzleTransport implements ClaudeTransportInterface
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
         curl_setopt($ch, CURLOPT_ENCODING, '');
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, max(1, (int) ceil($connectTimeout)));
-        curl_setopt($ch, CURLOPT_TIMEOUT, max(1, (int) ceil($readTimeout)));
+        // CURLOPT_TIMEOUT caps the whole transfer, so it cannot stand in for
+        // an idle timeout. Spending read_timeout that way cut a reply that was
+        // still arriving normally, and curl reports no error when it does -
+        // the caller just saw the stream end, and passed that on as a complete
+        // reply. read_timeout is enforced as a real idle timeout below.
+        curl_setopt($ch, CURLOPT_TIMEOUT, $streamTimeout <= 0 ? 0 : max(1, (int) ceil($streamTimeout)));
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, $verify);
         curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, $verify ? 2 : 0);
 
@@ -197,6 +203,7 @@ class GuzzleTransport implements ClaudeTransportInterface
         $bufferedChunks = [];
         /** @var ?callable(string): void $activeCallback */
         $activeCallback = null;
+        $lastByteAt = microtime(true);
 
         curl_setopt($ch, CURLOPT_HEADERFUNCTION, static function ($handle, string $rawLine) use (&$statusCode, &$headers, &$headersDone, &$isIntermediateResponse): int {
             $len = strlen($rawLine);
@@ -242,8 +249,9 @@ class GuzzleTransport implements ClaudeTransportInterface
             return $len;
         });
 
-        curl_setopt($ch, CURLOPT_WRITEFUNCTION, static function ($handle, string $chunk) use (&$firstBodySeen, &$bufferedChunks, &$activeCallback): int {
+        curl_setopt($ch, CURLOPT_WRITEFUNCTION, static function ($handle, string $chunk) use (&$firstBodySeen, &$bufferedChunks, &$activeCallback, &$lastByteAt): int {
             $firstBodySeen = true;
+            $lastByteAt = microtime(true);
             if ($chunk !== '') {
                 if ($activeCallback !== null) {
                     $activeCallback($chunk);
@@ -281,7 +289,8 @@ class GuzzleTransport implements ClaudeTransportInterface
             throw new UpstreamRequestException('Upstream Guzzle transport error: ' . $errMsg, 502);
         }
 
-        $streamDriver = static function (callable $onChunk) use ($mh, $ch, $cleanupGuard, &$bufferedChunks, &$activeCallback, &$running): void {
+        $idleLimit = max(1.0, $readTimeout);
+        $streamDriver = static function (callable $onChunk) use ($mh, $ch, $cleanupGuard, &$bufferedChunks, &$activeCallback, &$running, &$lastByteAt, $idleLimit): void {
             try {
                 if ($bufferedChunks !== []) {
                     foreach ($bufferedChunks as $chunk) {
@@ -293,17 +302,49 @@ class GuzzleTransport implements ClaudeTransportInterface
                 }
 
                 $activeCallback = $onChunk;
+                $lastByteAt = microtime(true);
+                $streamErrno = 0;
                 while ($running > 0) {
                     $mrc = curl_multi_exec($mh, $running);
+                    // The outcome of a multi transfer lives here, not on the
+                    // easy handle, which is why nothing ever noticed a cut.
+                    while (($info = curl_multi_info_read($mh)) !== false) {
+                        if (isset($info['result']) && (int) $info['result'] !== CURLE_OK) {
+                            $streamErrno = (int) $info['result'];
+                        }
+                    }
                     if ($mrc !== CURLM_OK && $mrc !== CURLM_CALL_MULTI_PERFORM) {
                         break;
                     }
                     if ($running > 0) {
+                        // A real idle timeout. curl's own low-speed option
+                        // measures an average, so a stream that dies after a
+                        // burst of text looks healthy for a long time after.
+                        // Raising here rather than returning quietly is what
+                        // lets the caller tell a finished reply from a lost
+                        // one - returning is what made this invisible.
+                        if (microtime(true) - $lastByteAt > $idleLimit) {
+                            throw new UpstreamRequestException(
+                                'The upstream stream sent nothing for ' . (int) $idleLimit . ' seconds.',
+                                504
+                            );
+                        }
                         $selected = curl_multi_select($mh, 0.2);
                         if ($selected === -1) {
                             usleep(1000);
                         }
                     }
+                }
+
+                // curl does set an error when it cuts a transfer short; this
+                // loop simply never looked, so a reply that stopped half way
+                // was handed on as a reply that had finished.
+                $errno = curl_errno($ch) ?: $streamErrno;
+                if ($errno !== 0) {
+                    throw new UpstreamRequestException(
+                        'Upstream stream ended early: ' . (curl_error($ch) ?: curl_strerror($errno)),
+                        502
+                    );
                 }
             } finally {
                 $activeCallback = null;
